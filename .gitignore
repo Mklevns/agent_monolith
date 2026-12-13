@@ -221,3 +221,60 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Agent Harness: private run data, host paths and local workspaces
+evidence/
+.m1-cache/
+.m1-cache-tmp.*/
+.agent_notes.md
+.agent.toml
+/benchmarks/v1/parent.json
+/Phase5-Failure-Evidence.csv
+/Phase6-Prelaunch-Provenance.json
+/phase6-release/
+/agent_monolith/
+/releases/
+/routes
+/READthis.txt
+*.gguf
+*.safetensors
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db
+*.db-*
+events.jsonl
+replay.jsonl
+launch.json
+profile.json
+changes.patch
+recovered.patch
+
+# Bundles and archives can contain private files or complete Git history
+*.bundle
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# Local settings and credentials
+.aws/
+.ssh/
+.gnupg/
+.codex/
+.agents/
+.env.*
+!.env.example
+!.env.sample
+.netrc
+.git-credentials
+credentials.json
+secrets.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+id_ecdsa
