@@ -1,0 +1,295 @@
+"""Local, single-user Monolith console. Keep this adapter outside the model loop."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE = Path.home()/".local/state/agent-monolith"
+MCP = Path.home()/".gemini/config/mcp_config.json"
+TOKEN = secrets.token_hex(32)
+PORT = 8787
+ORIGIN = f"http://127.0.0.1:{PORT}"
+LOCK = threading.Lock()
+active = None
+
+
+def read(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    tmp = path.with_name(secrets.token_hex(16))
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+def git(repo, *args):
+    return subprocess.check_output(["/usr/bin/git", "-C", repo, "-c", "core.fsmonitor=false",
+                                    "-c", "core.hooksPath=/dev/null", *args],
+                                   stderr=subprocess.DEVNULL, timeout=12).decode().strip()
+
+
+def command():
+    return {"command": "/usr/bin/python3", "args": ["-I", str(HERE/"bridge.py")]}
+
+
+def configured():
+    return (read(MCP,{}) or {}).get("mcpServers",{}).get("monolith") == command()
+
+
+def title_for(task):
+    first = re.split(r"[.!?](?:\s|$)", task.strip().splitlines()[0], maxsplit=1)[0]
+    return first if len(first)<=56 else first[:55].rsplit(" ",1)[0]+"…"
+
+
+def history():
+    recent = [read(p) for p in sorted(STATE.glob("run-*.json"),reverse=True)]
+    return [dict(entry,title=title_for(entry["task"])) for entry in recent if entry]+cfg["history"]
+
+
+def detail(item):
+    path = Path(item["path"])
+    r = read(path/"result.json",{})
+    manifest = read(path/"manifest.json",{})
+    config = manifest.get("config",{})
+    events = []
+    if (path/"events.jsonl").exists():
+        for line in (path/"events.jsonl").read_text().splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                break
+    requests = [e for e in events if e["kind"]=="request"]
+    status = item.get("status",r.get("status","unknown"))
+    elapsed = r.get("elapsed_s",0)
+    current=active
+    if status=="running":
+        if current and current["id"]==item["id"]:
+            elapsed = time.time()-item["started"]
+        else:
+            status="interrupted"
+    data = dict(id=item["id"],title=item["title"],repo=item["repo"],status=status,
+                started=item["started"],commit=config.get("commit",item.get("commit","")),
+                elapsed=elapsed, requests=len(requests), context=[x["input_tokens"] for x in requests],
+                generated=r.get("tokens",{}).get("generated",0), task=manifest.get("task",item.get("task","")),
+                reason=r.get("stop_reason",item.get("reason","")),answer=r.get("answer"),
+                events=events, check=config.get("check",item.get("check","")),
+                verification=r.get("verification"), teardown=r.get("teardown_complete"),
+                files=[n for n in config.get("editable",item.get("files",[])) if n not in item.get("create",[])],
+                create=item.get("create",[]),
+                readonly=sorted(set(config.get("allowed",[]))-set(config.get("editable",[]))),
+                patch="", digest=r.get("patch_sha256"), early=r.get("early_check",False))
+    if data["digest"]:
+        patch = path/"changes.patch"
+        if patch.is_file() and not patch.is_symlink():
+            raw = patch.read_bytes()
+            if hashlib.sha256(raw).hexdigest()==data["digest"]:
+                data["patch"]=raw.decode()
+        if not data["patch"]:
+            data.update(status="integrity_error",reason="Patch missing or hash mismatch")
+    return data
+
+
+def gpu():
+    try:
+        output = subprocess.check_output(["nvidia-smi","--query-gpu=index,name,memory.used,memory.total,utilization.gpu",
+                                          "--format=csv,noheader,nounits"],timeout=3,text=True)
+        return [line.split(", ") for line in output.splitlines()]
+    except (OSError,subprocess.SubprocessError):
+        return []
+
+
+def summary():
+    entries=[]
+    current=active
+    for item in history():
+        status=item.get("status") or read(Path(item["path"])/"result.json",{}).get("status","unknown")
+        if status=="running" and (not current or current["id"]!=item["id"]):
+            status="interrupted"
+        entries.append({**{k:item[k] for k in ("id","started","repo","title")},"status":status})
+    draft=read(STATE/"draft.json")
+    return dict(runs=entries,repos=list(cfg["repos"]),active=current["id"] if current else None,
+                model=Path(cfg["model"]).name,gpus=gpu(),configured=configured(),
+                bridge=read(STATE/"bridge.json"),draft=draft,csrf=TOKEN)
+
+
+def finish(proc,item):
+    global active
+    try:
+        output,_=proc.communicate()
+        report=json.loads(output)
+        root=Path(cfg["root"])
+        path=(root/report["evidence_dir"]).resolve()
+        if not path.is_relative_to((root/"evidence/M3").resolve()):
+            raise ValueError("Unexpected evidence path")
+        item.update(path=str(path),status=report["status"],reason=report["stop_reason"])
+    except Exception as exc:
+        item.update(status="infrastructure_error",reason=f"CLI exited {proc.returncode}. {exc}")
+    finally:
+        with LOCK:
+            save(STATE/("run-"+item["id"]+".json"),item)
+            active=None
+
+
+def validate_files(names):
+    if not isinstance(names,list) or len(names)>512:
+        raise ValueError("Invalid file list")
+    for name in names:
+        if not isinstance(name,str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*',name) or any(
+              p in ('.','..','.git','.ssh','.aws') or p.startswith('.env') for p in name.split('/')):
+            raise ValueError("Use approved relative paths without ./ or ../")
+    return names
+
+
+def start(payload):
+    global active
+    with LOCK:
+        if active:
+            raise ValueError("The single slot is occupied")
+        name=payload.get("repo")
+        if name not in cfg["repos"]:
+            raise ValueError("Choose a registered repository")
+        repo=Path(cfg["repos"][name])
+        task=payload["task"].strip()
+        check=payload["check"].strip()
+        files=validate_files(payload["files"])
+        other=validate_files(payload["readonly"])
+        created=validate_files(payload["create"])
+        paths=files+other+created
+        if not task or not (files or created) or len(set(paths))!=len(paths) or len(paths)>512:
+            raise ValueError("Provide a task and unique file paths, including an editable or new file")
+        commit=git(repo,"rev-parse","HEAD")
+        if git(repo,"status","--porcelain","--untracked-files=all"):
+            raise ValueError("Dirty repository. Use a clean checkout.")
+        if any(not (repo/f).is_file() for f in files+other) or any((repo/f).exists() for f in created):
+            raise ValueError("Check file paths against the selected checkout")
+        args=[sys.executable,"-B","-m","agent_harness","run","--json","--model",cfg["model"],
+              "--repo",str(repo),"--commit",commit,"--task="+task]
+        for flag,group in [("--file",files),("--read-only",other),("--create",created)]:
+            args.extend(flag+"="+f for f in group)
+        if check:
+            args.append("--check="+check)
+        key=str(time.time_ns())
+        item=dict(id=key,title=title_for(task),started=time.time(),task=task,repo=name,
+                  commit=commit,files=files,create=created,check=check,status="running",path=str(STATE/key))
+        proc=subprocess.Popen(args,cwd=cfg["root"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              text=True,start_new_session=True,env=dict(os.environ,TMPDIR=str(STATE/"tmp")))
+        active=dict(id=key,proc=proc)
+        try:
+            first=proc.stderr.readline().strip()
+            match=re.fullmatch(r"Evidence evidence/M3/(\d+)",first)
+            if match:
+                item["path"]=str(Path(cfg["root"])/"evidence/M3"/match[1]/"attempt")
+            save(STATE/("run-"+key+".json"),item)
+        finally:
+            threading.Thread(target=finish,args=(proc,item),daemon=True).start()
+        return {"id":key}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def reply(self,data,status=200,kind="application/json"):
+        raw=data if isinstance(data,bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        for k,v in {"Content-Type":kind,"Content-Length":str(len(raw)),"Cache-Control":"no-store",
+                    "Content-Security-Policy":"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+                    "Cross-Origin-Resource-Policy":"same-origin","X-Content-Type-Options":"nosniff",
+                    "Referrer-Policy":"no-referrer"}.items():
+            self.send_header(k,v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def valid(self):
+        return self.headers.get("Host")==ORIGIN.split("//")[1] and self.headers.get("Sec-Fetch-Site","none") in ("none","same-origin")
+
+    def do_GET(self):
+        if not self.valid() and not (self.path=="/" and self.headers.get("Host")==ORIGIN.split("//")[1]):
+            return self.reply({},403)
+        assets={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript"),"/style.css":("style.css","text/css")}
+        if self.path in assets:
+            file,kind=assets[self.path]
+            return self.reply((HERE/file).read_bytes(),kind=kind)
+        if self.path=="/api/state":
+            return self.reply(summary())
+        for item in history():
+            if self.path=="/api/runs/"+item["id"]:
+                return self.reply(detail(item))
+        self.reply({},404)
+
+    def do_POST(self):
+        if not self.valid() or self.headers.get("Origin")!=ORIGIN or self.headers.get("X-Monolith")!=TOKEN:
+            return self.reply({},403)
+        try:
+            size=int(self.headers.get("Content-Length",0))
+            if not 0<size<=65536:
+                raise ValueError("Invalid request length")
+            payload=json.loads(self.rfile.read(size))
+            if self.path=="/api/start":
+                return self.reply(start(payload))
+            if self.path=="/api/stop":
+                with LOCK:
+                    if active and active["id"]==payload["id"] and active["proc"].poll() is None:
+                        active["proc"].send_signal(signal.SIGINT)
+                        return self.reply({})
+                raise ValueError("Run already ended")
+            if self.path=="/api/dismiss":
+                if (read(STATE/"draft.json",{}) or {}).get("id")==payload["id"]:
+                    (STATE/"draft.json").unlink(missing_ok=True)
+                return self.reply({})
+            self.reply({},404)
+        except (OSError,ValueError,KeyError,AttributeError,TypeError,subprocess.SubprocessError) as exc:
+            self.reply({"error":str(exc)},400)
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--configure",type=Path)
+    parser.add_argument("--antigravity",action="store_true")
+    parser.add_argument("--repo",nargs=2,metavar=("NAME","DIRECTORY"))
+    args=parser.parse_args()
+    STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
+    (STATE/"tmp").mkdir(mode=0o700,exist_ok=True)
+    if args.configure:
+        cfg=json.loads(args.configure.read_text())
+        save(STATE/"config.json",cfg)
+    if args.antigravity:
+        MCP.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        config=json.loads(MCP.read_text()) if MCP.exists() else {}
+        if MCP.is_symlink() or config.setdefault("mcpServers",{}).get("monolith",command())!=command():
+            raise SystemExit("Existing configuration needs review")
+        config["mcpServers"]["monolith"]=command()
+        save(MCP,config)
+    if args.repo:
+        label,directory=args.repo
+        repo=Path(directory).resolve(strict=True)
+        if not (repo/".git").is_dir() or git(repo,"status","--porcelain","--untracked-files=all"):
+            raise SystemExit("Use a clean ordinary Git checkout")
+        cfg=json.loads((STATE/"config.json").read_text())
+        cfg["repos"][label]=str(repo)
+        save(STATE/"config.json",cfg)
+    if args.configure or args.antigravity or args.repo:
+        sys.exit()
+    cfg=json.loads((STATE/"config.json").read_text())
+    def shutdown(*_):
+        if active and active["proc"].poll() is None:
+            active["proc"].send_signal(signal.SIGINT)
+            active["proc"].wait(timeout=25)
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,shutdown)
+    ThreadingHTTPServer(("127.0.0.1",PORT),Handler).serve_forever()

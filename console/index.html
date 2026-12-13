@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Monolith · Local agent</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<aside>
+<div class="brand"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="#d5ceff" d="M3 11 20 2l17 9-17 9z"/><path fill="#a28aff" d="M3 11l17 9v18L3 29z"/><path fill="#7251e6" d="m37 11-17 9v18l17-9z"/><path fill="#13141a" d="m3 17 17 9 17-9v3l-17 9-17-9zM3 24l17 9 17-9v2.5l-17 9-17-9z"/></svg>Monolith</div>
+<button class="primary new" data-action="new"><i data-icon="plus"></i>New run <kbd>Ctrl K</kbd></button>
+<nav><button data-action="runs"><i data-icon="layers"></i>Runs</button><button data-action="runtime"><i data-icon="cpu"></i>Runtime</button><button data-action="integrations"><i data-icon="plug"></i>Integrations<span id="notice"></span></button></nav>
+<div class="recent">Recent runs<button class="icon" data-action="search" aria-label="Search runs"><i data-icon="search"></i></button></div>
+<input type="search" id="search" placeholder="Filter by task or repo" hidden>
+<div id="history"></div>
+<div id="hardware"></div>
+</aside>
+<div id="shade" data-action="menu"></div>
+<main><header><button class="icon mobile" data-action="menu" aria-label="Menu"><i data-icon="menu"></i></button><div id="crumbs"></div><button class="link" data-action="integrations" id="connection"></button></header>
+<div id="draft"></div><section id="page"><p>Loading local runs…</p></section></main>
+<dialog><form id="form"><div class="row"><h2>New run</h2><button type="button" class="icon" data-action="close" aria-label="Close"><i data-icon="close"></i></button></div>
+<label>Repository<select name="repo" required></select></label>
+<label>Task<textarea name="task" rows="4" required placeholder="Describe the change and expected behavior"></textarea></label>
+<label>Editable files<textarea rows="2" name="files" placeholder="One relative path per line"></textarea></label>
+<details><summary>Read-only files and new files</summary><label>Read-only files<textarea rows="2" name="readonly"></textarea></label><label>New files<textarea name="create" rows="2"></textarea></label></details>
+<label>Verification command<input name="check" placeholder="python3 -B -m unittest"></label>
+<p>Runs inside the offline sandbox. Leave blank to export an unverified patch.</p><div id="error" role="alert"></div>
+<div class="actions"><button type="button" data-action="close">Cancel</button><button type="submit" class="primary"><i data-icon="play"></i>Start run</button></div></form></dialog>
+<div id="toast" role="status"></div></body></html>
