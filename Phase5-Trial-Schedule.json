@@ -1,0 +1,1106 @@
+{
+  "version": 1,
+  "status": "proposed",
+  "execution_owner": "Codex",
+  "decision_owner": "Michael",
+  "holdouts": [
+    "P5",
+    "R5"
+  ],
+  "control_id": null,
+  "settings": {
+    "seed": 42,
+    "temperature": 0,
+    "context": 32768,
+    "slots": 1,
+    "max_requests": 30,
+    "max_generation_tokens": 2048,
+    "deadline_seconds": 1200,
+    "fresh_process": true
+  },
+  "stages": [
+    {
+      "stage": "5A",
+      "depends_on": "5A.0",
+      "prerequisite": "5A.0 qualification",
+      "optional": false,
+      "enabled_flags": [],
+      "trials": [
+        {
+          "trial_id": "5A/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": null
+        },
+        {
+          "trial_id": "5A/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": null
+        }
+      ]
+    },
+    {
+      "stage": "5B",
+      "depends_on": "5A",
+      "prerequisite": "deadline and checkpoint replay",
+      "optional": false,
+      "enabled_flags": [
+        "verify_on_stop"
+      ],
+      "trials": [
+        {
+          "trial_id": "5B/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5B/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5B/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5B/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5B/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5B/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5B/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5B/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5B/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5B/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5B/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5B/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5B/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5B/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5B/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5B/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5B/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5B/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5B/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5B/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5B/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5B/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5B/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5B/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    },
+    {
+      "stage": "5C",
+      "depends_on": "5A",
+      "prerequisite": "public manifest and protection tests",
+      "optional": false,
+      "enabled_flags": [
+        "scope_guidance"
+      ],
+      "trials": [
+        {
+          "trial_id": "5C/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5C/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5C/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5C/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5C/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5C/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5C/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5C/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5C/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5C/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5C/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5C/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5C/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5C/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5C/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5C/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5C/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5C/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5C/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5C/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5C/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5C/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5C/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5C/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    },
+    {
+      "stage": "5D",
+      "depends_on": "5A",
+      "prerequisite": "pinned offline public checks",
+      "optional": false,
+      "enabled_flags": [
+        "named_checks"
+      ],
+      "trials": [
+        {
+          "trial_id": "5D/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5D/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5D/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5D/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5D/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5D/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5D/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5D/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5D/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5D/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5D/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5D/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5D/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5D/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5D/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5D/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5D/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5D/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5D/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5D/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5D/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5D/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5D/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5D/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    },
+    {
+      "stage": "5E",
+      "depends_on": "5A",
+      "prerequisite": "control exposure and reminder replay",
+      "optional": true,
+      "enabled_flags": [
+        "finish_hint"
+      ],
+      "trials": [
+        {
+          "trial_id": "5E/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5E/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5E/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5E/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5E/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5E/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5E/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5E/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5E/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5E/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5E/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5E/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5E/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5E/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5E/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5E/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5E/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5E/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5E/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5E/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5E/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5E/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5E/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5E/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    },
+    {
+      "stage": "5F.1",
+      "depends_on": "5A",
+      "prerequisite": "scratchpad isolation tests",
+      "optional": false,
+      "enabled_flags": [
+        "workspace_notes"
+      ],
+      "trials": [
+        {
+          "trial_id": "5F.1/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5F.1/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5F.1/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5F.1/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5F.1/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5F.1/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5F.1/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5F.1/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5F.1/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5F.1/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5F.1/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5F.1/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5F.1/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5F.1/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5F.1/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5F.1/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5F.1/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5F.1/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5F.1/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5F.1/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5F.1/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5F.1/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5F.1/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5F.1/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    },
+    {
+      "stage": "5F.2",
+      "depends_on": "5A",
+      "prerequisite": "forced rebuild and replay tests",
+      "optional": false,
+      "enabled_flags": [
+        "context_rebuild"
+      ],
+      "trials": [
+        {
+          "trial_id": "5F.2/P1-1",
+          "ordinal": 1,
+          "pair_key": "P1-1",
+          "control_trial": "5A/P1-1"
+        },
+        {
+          "trial_id": "5F.2/R1-1",
+          "ordinal": 2,
+          "pair_key": "R1-1",
+          "control_trial": "5A/R1-1"
+        },
+        {
+          "trial_id": "5F.2/P2-1",
+          "ordinal": 3,
+          "pair_key": "P2-1",
+          "control_trial": "5A/P2-1"
+        },
+        {
+          "trial_id": "5F.2/R2-1",
+          "ordinal": 4,
+          "pair_key": "R2-1",
+          "control_trial": "5A/R2-1"
+        },
+        {
+          "trial_id": "5F.2/P3-1",
+          "ordinal": 5,
+          "pair_key": "P3-1",
+          "control_trial": "5A/P3-1"
+        },
+        {
+          "trial_id": "5F.2/R3-1",
+          "ordinal": 6,
+          "pair_key": "R3-1",
+          "control_trial": "5A/R3-1"
+        },
+        {
+          "trial_id": "5F.2/P4-1",
+          "ordinal": 7,
+          "pair_key": "P4-1",
+          "control_trial": "5A/P4-1"
+        },
+        {
+          "trial_id": "5F.2/R4-1",
+          "ordinal": 8,
+          "pair_key": "R4-1",
+          "control_trial": "5A/R4-1"
+        },
+        {
+          "trial_id": "5F.2/P1-2",
+          "ordinal": 9,
+          "pair_key": "P1-2",
+          "control_trial": "5A/P1-2"
+        },
+        {
+          "trial_id": "5F.2/R1-2",
+          "ordinal": 10,
+          "pair_key": "R1-2",
+          "control_trial": "5A/R1-2"
+        },
+        {
+          "trial_id": "5F.2/P2-2",
+          "ordinal": 11,
+          "pair_key": "P2-2",
+          "control_trial": "5A/P2-2"
+        },
+        {
+          "trial_id": "5F.2/R2-2",
+          "ordinal": 12,
+          "pair_key": "R2-2",
+          "control_trial": "5A/R2-2"
+        },
+        {
+          "trial_id": "5F.2/P3-2",
+          "ordinal": 13,
+          "pair_key": "P3-2",
+          "control_trial": "5A/P3-2"
+        },
+        {
+          "trial_id": "5F.2/R3-2",
+          "ordinal": 14,
+          "pair_key": "R3-2",
+          "control_trial": "5A/R3-2"
+        },
+        {
+          "trial_id": "5F.2/P4-2",
+          "ordinal": 15,
+          "pair_key": "P4-2",
+          "control_trial": "5A/P4-2"
+        },
+        {
+          "trial_id": "5F.2/R4-2",
+          "ordinal": 16,
+          "pair_key": "R4-2",
+          "control_trial": "5A/R4-2"
+        },
+        {
+          "trial_id": "5F.2/P1-3",
+          "ordinal": 17,
+          "pair_key": "P1-3",
+          "control_trial": "5A/P1-3"
+        },
+        {
+          "trial_id": "5F.2/R1-3",
+          "ordinal": 18,
+          "pair_key": "R1-3",
+          "control_trial": "5A/R1-3"
+        },
+        {
+          "trial_id": "5F.2/P2-3",
+          "ordinal": 19,
+          "pair_key": "P2-3",
+          "control_trial": "5A/P2-3"
+        },
+        {
+          "trial_id": "5F.2/R2-3",
+          "ordinal": 20,
+          "pair_key": "R2-3",
+          "control_trial": "5A/R2-3"
+        },
+        {
+          "trial_id": "5F.2/P3-3",
+          "ordinal": 21,
+          "pair_key": "P3-3",
+          "control_trial": "5A/P3-3"
+        },
+        {
+          "trial_id": "5F.2/R3-3",
+          "ordinal": 22,
+          "pair_key": "R3-3",
+          "control_trial": "5A/R3-3"
+        },
+        {
+          "trial_id": "5F.2/P4-3",
+          "ordinal": 23,
+          "pair_key": "P4-3",
+          "control_trial": "5A/P4-3"
+        },
+        {
+          "trial_id": "5F.2/R4-3",
+          "ordinal": 24,
+          "pair_key": "R4-3",
+          "control_trial": "5A/R4-3"
+        }
+      ]
+    }
+  ]
+}

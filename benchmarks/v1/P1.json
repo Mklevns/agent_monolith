@@ -1,0 +1,16 @@
+{
+  "task": "Fix page.py so page(items, index, size) returns the correct zero-based page, including partial and empty pages. Preserve the API. Only page.py is editable.",
+  "base": {
+    "page.py": "def page(items, index, size):\n    start = index * size\n    return items[start:start + size - 1]\n"
+  },
+  "fix": {
+    "page.py": "def page(items, index, size):\n    start = index * size\n    return items[start:start + size]\n"
+  },
+  "hidden": {
+    "check.py": "from page import page\nvalues = list(range(5))\nassert page(values, 0, 2) == [0, 1], \"P1: first boundary\"\nassert page(values, 1, 2) == [2, 3]\nassert page(values, 2, 2) == [4]\nassert page(values, 3, 2) == []\nprint([page(values, i, 2) for i in range(4)])\n"
+  },
+  "command": "python3 -B check.py",
+  "expected": "[[0, 1], [2, 3], [4], []]\n",
+  "fail": "P1: first boundary",
+  "public": ""
+}

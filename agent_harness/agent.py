@@ -1,0 +1,312 @@
+"""Single-agent M3 loop. The model can request a tool, never a verdict."""
+from collections import Counter
+from contextlib import contextmanager
+import re
+import signal
+import time
+
+from .journal import Journal, patch_info, sha, encoded, store
+from .output import token_counter, wire
+from .probes import request, user, scripted
+from .schema import parse, decode, Reject
+from .tools import Session
+from .verify import grade
+from . import interventions as exp
+
+EXITS = {"verified":0,"failed_checks":1,"unverified":2,"budget_exhausted":3,
+         "stalled":4,"context_limit":5,"unknown_execution_state":6,
+         "infrastructure_error":7,"interrupted":130}
+CTX, GENERATE, MARGIN, RESULT = 32768, 2048, 512, 1200
+MAX_REQUESTS, SECONDS = 30, 1200
+
+
+class Stop(Exception):
+    def __init__(self,status,reason):
+        super().__init__(reason)
+        self.status = status
+
+
+class Deadline(BaseException):
+    """Do not let broad exception handlers in tools swallow the wall timer."""
+
+
+@contextmanager
+def wall_timer(seconds):
+    def expired(*_):
+        raise Deadline()
+    old = signal.signal(signal.SIGALRM,expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,max(.001,seconds))
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0)
+        signal.signal(signal.SIGALRM,old)
+
+
+def report_for(out):
+    return dict(run_id=out.name,evidence_dir=str(out),status="infrastructure_error",
+                stop_reason="setup incomplete",requests=0,preflights=0,elapsed_s=0,changed_paths=[],
+                patch_path=None,patch_sha256=None,verification=None,answer=None,
+                tokens=dict(prompt=0,generated=0,cached=0,evaluated=0),
+                timing_s=dict(count=0.0,model=0.0,prefill=0.0,decode=0.0,tools=0.0,
+                              verification=0.0,startup=0.0,teardown=0.0))
+
+
+def measure_frame(model):
+    base=[user("x")]
+    n=model("count",request(base,GENERATE))["input_tokens"]
+    lengths=[]
+    for i in range(5):
+        msg=scripted(i)
+        follow=base+[msg,dict(role="tool",tool_call_id=f"call_{i}",content="")]
+        lengths.append(model("count",request(follow,GENERATE))["input_tokens"]-n)
+    return max(128,max(lengths)+32)
+
+
+def classify(response,seen,allowed,notes=False):
+    choices=response.get("choices")
+    if not isinstance(choices,list) or len(choices)!=1 or type(choices[0]) is not dict:
+        raise Reject("choice_count","Return exactly one choice.")
+    item=choices[0]
+    if set(item)-{"index","finish_reason","message","logprobs"} or type(item.get("index",0)) is not int:
+        raise Reject("invalid_envelope","Unexpected choice fields.")
+    msg=item.get("message")
+    if not isinstance(msg,dict) or msg.get("role")!="assistant":
+        raise Reject("invalid_message","Expected assistant message.")
+    text=msg.get("content")
+    if isinstance(text,str) and re.search(r"<\s*/?\s*(?:tool_call|function|parameter)\b",text,re.I):
+        raise Reject("stray_markup","Use a native call or plain final text.")
+    if item.get("finish_reason")=="stop":
+        if (set(msg)-{"role","content","tool_calls"} or msg.get("tool_calls") not in (None,[])
+                or not isinstance(text,str) or not text.strip() or "\0" in text
+                or item.get("index",0)!=0):
+            raise Reject("invalid_final","Return a complete plain-text answer.")
+        try:
+            text.encode()
+        except UnicodeError:
+            raise Reject("invalid_final","Use UTF-8.") from None
+        return text,None
+    raw=wire(item)
+    return None,(raw,msg,*parse(raw,seen,allowed,notes=notes))
+
+
+class Breaker:
+    def __init__(self):
+        self.failures=Counter()
+        self.malformed=0
+
+    def rejected(self,exc):
+        self.malformed+=1
+        if self.malformed>=3:
+            raise Stop("stalled","three malformed replies")
+        return user(f"Rejected ({exc.code}). {str(exc)[:180]} Send one complete tool call or a final answer.")
+
+    def observe(self,name,args,row):
+        target=args.get("path",args.get("command","").strip())
+        if name=="bash":
+            target=re.sub(r"/tmp/[\w.-]+","/tmp/*",target)
+        key=(name,target)
+        if row["status"]=="ok":
+            for entry in list(self.failures):
+                if entry[:2]==key:
+                    del self.failures[entry]
+            return None
+        code=row.get("error_code",row["status"])
+        if name=="bash":
+            diag=re.sub(r"\b\d+(?:\.\d+)?\s*(?:ms|s|seconds)\b|/tmp/[\w.-]+","*",re.sub(r"\bcall[_-][\w.-]+","*",row["content"][:240]))
+            code=(code,row.get("exit_code"),diag)
+        self.failures[(*key,code)]+=1
+        strikes=self.failures[(*key,code)]
+        if strikes>=3:
+            raise Stop("stalled",f"three equivalent {name} failures")
+        if strikes==2:
+            return user({"edit_file":"Read the current lines and include unique surrounding text.",
+                         "write_file":"Check the destination. Edit existing files instead of recreating them.",
+                         "read_file":"Check the approved path and line or log cursor.",
+                         "bash":"Inspect the diagnostic and change the failing command or source before retrying."}[name])
+        return None
+
+
+def account(report,response,n):
+    usage=response.get("usage",{})
+    generated=usage.get("completion_tokens")
+    if (type(usage.get("prompt_tokens")) is not int or usage.get("prompt_tokens")!=n or type(generated) is not int
+            or not 0<=generated<=GENERATE):
+        raise Stop("infrastructure_error","count mismatch or invalid generation usage")
+    report["tokens"]["prompt"]+=n
+    report["tokens"]["generated"]+=generated
+    timings=response.get("timings") or {}
+    for bucket,items,scale in (("tokens",{"cached":"cache_n","evaluated":"prompt_n"},1),
+                                ("timing_s",{"prefill":"prompt_ms","decode":"predicted_ms"},.001)):
+        for dest,src in items.items():
+            v=timings.get(src)
+            old=report[bucket][dest]
+            report[bucket][dest]=None if v is None or old is None else old+scale*v
+
+
+def loop(model,session,journal,report,task,frame,clock,config=None):
+    config=config or {}
+    flag=config.get("feature")
+    messages=[user(exp.prompt(task,config))]
+    reminder=exp.Reminder()
+    breaker=Breaker()
+    timing=report["timing_s"]
+    def check_time():
+        if clock()>=session.deadline:
+            raise Stop("budget_exhausted","wall deadline")
+    while report["requests"]<MAX_REQUESTS:
+        check_time()
+        body=request(messages,GENERATE)
+        prior_count=timing["count"]
+        start=clock()
+        report["preflights"]+=1
+        n=model("count",body)["input_tokens"]
+        timing["count"]+=clock()-start
+        if type(n) is not int or n<=0 or type(frame) is not int or frame<0:
+            raise Stop("infrastructure_error","invalid token counter")
+        limit=CTX-GENERATE-MARGIN-RESULT-frame
+        if flag=="context_rebuild" and n>=.7*CTX and n>limit:
+            def count(history):
+                return model("count",request(history,GENERATE))["input_tokens"]
+            messages=exp.rebuild(messages,count,min(limit,CTX//2))
+            body=request(messages,GENERATE)
+            before=n
+            n=count(messages)
+            if type(n) is not int or n<=0:
+                raise Stop("infrastructure_error","invalid rebuilt count")
+            journal.event("rebuild",request=report["requests"]+1,before=before,after=n)
+            timing["count"]+=clock()-start-(timing["count"]-prior_count)
+        if n>limit:
+            raise Stop("context_limit","insufficient room for the next exchange")
+        check_time()
+        report["requests"]+=1
+        number=report["requests"]
+        journal.event("request",request=number,input_tokens=n,remaining_s=round(session.deadline-clock(),3))
+        try:
+            start=clock()
+            try:
+                response=model("chat",body)
+            finally:
+                timing["model"]+=clock()-start
+            check_time()
+            if isinstance(response,str):
+                response=decode(response)
+            if not isinstance(response,dict):
+                raise Reject("invalid_json","Expected one response object.")
+            if "error" in response:
+                raise Stop("infrastructure_error","model endpoint error")
+            account(report,response,n)
+            if journal.measuring:
+                ts=response.get("timings") or {}
+                journal.event("usage",request=number,prompt=n,generated=response["usage"]["completion_tokens"],
+                              evaluated=ts.get("prompt_n"),cached=ts.get("cache_n"),
+                              prefill_ms=ts.get("prompt_ms"),decode_ms=ts.get("predicted_ms"),
+                              count_us=round(timing["count"]*1e6),model_us=round(timing["model"]*1e6))
+            answer,call=classify(response,session.seen,session.allowed,flag=="workspace_notes")
+        except Reject as exc:
+            journal.event("rejected",request=number,code=exc.code)
+            messages.append(breaker.rejected(exc))
+            continue
+        if answer is not None:
+            journal.event("final",request=number,answer_sha256=sha(answer.encode()))
+            return answer
+        raw,msg,key,name,args=call
+        check_time()
+        journal.intent(key,name,args,number)
+        check_time()
+        start=clock()
+        payload=session.dispatch(raw)
+        timing["tools"]+=clock()-start
+        row=decode(payload)
+        if row["status"]=="runner_error":
+            journal.event("runner_error",request=number,detail=session.failure)
+            raise Stop("infrastructure_error","runner stopped without confirmed outcome")
+        tree=session.tree
+        changed=tree!=journal.tree
+        if flag=="workspace_notes" and args.get("path")==exp.NOTE:
+            journal.event("note",request=number,tool=name,status=row["status"])
+        if flag=="named_checks" and changed and name in ("edit_file","write_file") and row["status"]=="ok":
+            row=exp.public_check(session.runner,tree,config["fixture"],session.deadline,clock,number,journal,row,session.counter)
+            payload=wire(row)
+        journal.tool_us=round((clock()-start)*1e6)
+        journal.outcome(tree,row)
+        if changed and config.get("stage"):
+            journal.event("checkpoint_change",request=number,tree=sha(encoded(tree)))
+        messages.extend([msg,dict(role="tool",tool_call_id=key,content=payload)])
+        check_time()
+        if row.get("error_code")=="discarded_snapshot":
+            raise Stop("failed_checks","shell workspace violated snapshot policy")
+        if row.get("error_code")=="budget_exhausted":
+            raise Stop("budget_exhausted","tool deadline")
+        hint=breaker.observe(name,args,row)
+        if flag=="finish_hint" and number<MAX_REQUESTS and reminder.observe(changed):
+            journal.event("finish_hint",request=number)
+            messages.append(user("If the task is resolved, give your final answer now. Otherwise address the remaining concrete failure."))
+        if hint:
+            journal.event("hint",request=number,tool=name)
+            messages.append(hint)
+    raise Stop("budget_exhausted","generation request limit")
+
+
+def attempt(out,runner,model,initial,task,config,*,clock=time.monotonic,frame=None,
+            session_factory=Session,verifier=grade,deadline=None):
+    start=clock()
+    deadline=start+SECONDS if deadline is None else deadline
+    report=report_for(out)
+    journal=Journal(out,initial,task,config,clock)
+    metrics=getattr(runner,"metrics",[])
+    first=len(metrics)
+    if config.get("feature")=="workspace_notes":
+        session_factory=exp.NotesSession
+    session=session_factory(runner,initial,config["allowed"],deadline=deadline,counter=token_counter(model),editable=config["editable"])
+    try:
+        with wall_timer(deadline-clock()):
+            if clock()>=deadline:
+                raise Deadline()
+            if frame is None:
+                t=clock()
+                frame=measure_frame(model)
+                report["timing_s"]["count"]+=clock()-t
+            report["framing_reserve"]=frame
+            try:
+                report["answer"]=loop(model,session,journal,report,task,frame,clock,config)
+            except Stop as stop:
+                session.close()
+                report.update(generation_status=stop.status,generation_reason=str(stop))
+                exp.finalize_stop(stop,out,runner,journal,report,config,initial,deadline,clock,verifier)
+            else:
+                session.close()
+                report["generation_status"]="final"
+                report.update(patch_info(out,initial,journal.tree,config["allowed"]))
+                t=clock()
+                verdict=verifier(runner,initial,journal.tree,report,config,deadline,clock)
+                report["timing_s"]["verification"]=clock()-t
+                report.update(verification=verdict,status=verdict["status"],stop_reason=verdict["reason"])
+            if clock()>=deadline:
+                raise Deadline()
+    except Stop as exc:
+        report.update(status=exc.status,stop_reason=str(exc))
+    except Deadline:
+        report.update(status="budget_exhausted",stop_reason="wall deadline")
+    except KeyboardInterrupt:
+        report.update(status="interrupted",stop_reason="operator interrupt")
+    except Exception as exc:
+        report.update(status="infrastructure_error",stop_reason=f"{type(exc).__name__}: {str(exc)[:300]}")
+    finally:
+        session.close()
+    if journal.pending:
+        report.update(status="unknown_execution_state",stop_reason="unconfirmed call "+journal.pending)
+    if not report["patch_path"]:
+        report.update(patch_info(out,initial,journal.tree,config["allowed"]))
+    for k in ("startup","teardown"):
+        report["timing_s"][k]=sum(m.get(k+"_s",0) for m in metrics[first:])
+    report["elapsed_s"]=clock()-start
+    if config.get("stage"):
+        journal.event("termination",generation=report.get("generation_status",report["status"]),
+                      reason=report.get("generation_reason",report["stop_reason"]),
+                      remaining=deadline-clock(),skip=report.get("skip"),verification_s=report["timing_s"]["verification"])
+    journal.event("terminal",status=report["status"],patch_sha256=report["patch_sha256"],
+                  requests=report["requests"],tokens=report["tokens"],preflights=report["preflights"],
+                  timing_s=report["timing_s"])
+    store(out/"result.json",report)
+    return report

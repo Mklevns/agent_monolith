@@ -1,0 +1,16 @@
+{
+  "task": "Fix first.rs so first safely handles empty slices and returns the first element when present. Preserve the public API. Only first.rs is editable.",
+  "base": {
+    "first.rs": "pub fn first(xs: &[i32]) -> Option<i32> {\n    Some(xs[0])\n}\n"
+  },
+  "fix": {
+    "first.rs": "pub fn first(xs: &[i32]) -> Option<i32> {\n    xs.first().copied()\n}\n"
+  },
+  "hidden": {
+    "check.rs": "mod first;\nfn main() {\n    assert_eq!(first::first(&[]), None);\n    assert_eq!(first::first(&[7, 2]), Some(7));\n    println!(\"{:?} {:?}\", first::first(&[]), first::first(&[7, 2]));\n}\n"
+  },
+  "command": "mkdir target && rustc --edition=2021 check.rs -o target/check && ./target/check",
+  "expected": "None Some(7)\n",
+  "fail": "index out of bounds",
+  "public": ""
+}

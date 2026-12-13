@@ -1,0 +1,23 @@
+{
+  "task": "Repair the Double implementation of Scale so it doubles signed i32 inputs with saturation. Keep the trait and all public names intact. Reproduce with bash test.sh. Only edit adapter/src/lib.rs.",
+  "base": {
+    "Cargo.toml": "[workspace]\nmembers = [\"adapter\", \"contract\"]\nresolver = \"2\"\n",
+    "Cargo.lock": "version = 4\n\n[[package]]\nname = \"adapter\"\nversion = \"0.1.0\"\ndependencies = [\n \"contract\",\n]\n\n[[package]]\nname = \"contract\"\nversion = \"0.1.0\"\n",
+    "contract/Cargo.toml": "[package]\nname = \"contract\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "adapter/Cargo.toml": "[package]\nname = \"adapter\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ncontract = { path = \"../contract\" }\n",
+    "contract/src/lib.rs": "pub trait Scale { fn apply(&self, x: i32) -> i32; }\n",
+    "adapter/src/lib.rs": "use contract::Scale;\npub struct Double;\nimpl Scale for Double {\n    fn apply(&self, x: u32) -> u32 { x * 2 }\n}\n",
+    "adapter/tests/basic.rs": "use contract::Scale;\n#[test] fn basic() { assert_eq!(adapter::Double.apply(3),6); }\n",
+    "test.sh": "trap 'rm -rf target' EXIT\nCARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --locked --offline -j1 -q\n"
+  },
+  "fix": {
+    "adapter/src/lib.rs": "use contract::Scale;\npub struct Double;\nimpl Scale for Double {\n    fn apply(&self, x: i32) -> i32 { x.saturating_mul(2) }\n}\n"
+  },
+  "hidden": {
+    "adapter/examples/oracle.rs": "use contract::Scale;\nfn main() {\n let s: &dyn Scale = &adapter::Double;\n for x in [-3,0,5,i32::MIN,i32::MAX] {println!(\"{}\",s.apply(x));}\n}\n"
+  },
+  "command": "trap 'rm -rf target' EXIT; CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo run --locked --offline -j1 -q -p adapter --example oracle",
+  "expected": "-6\n0\n10\n-2147483648\n2147483647\n",
+  "fail": "E0053",
+  "public": "bash test.sh"
+}

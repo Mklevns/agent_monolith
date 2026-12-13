@@ -1,0 +1,17 @@
+{
+  "task": "Repair read_rows(text) to parse CSV including quoted commas, doubled quotes, embedded newlines (preserve CRLF) and an unterminated final record. Preserve all spaces after delimiters in unquoted fields. Return a list of lists of strings. Reproduce with python3 -B test_public.py. Only edit reader.py.",
+  "base": {
+    "reader.py": "import csv\n\ndef read_rows(text):\n    return list(csv.reader(text.splitlines()))\n",
+    "test_public.py": "from reader import read_rows\nassert read_rows('a,\"b\\nc\"') == [['a','b\\nc']]\n"
+  },
+  "fix": {
+    "reader.py": "import csv\nimport io\n\ndef read_rows(text):\n    return list(csv.reader(io.StringIO(text, newline=\"\")))\n"
+  },
+  "hidden": {
+    "oracle.py": "from reader import read_rows\nprint(read_rows('\"a,b\",\"c\"\"d\",\\r\\n1,\"two\\r\\nlines\",\\r\\n,\"x\\ny\",z'))\nprint(read_rows('a, b,   c,\"  d\"'))\n"
+  },
+  "command": "python3 -B oracle.py",
+  "expected": "[['a,b', 'c\"d', ''], ['1', 'two\\r\\nlines', ''], ['', 'x\\ny', 'z']]\n[['a', ' b', '   c', '  d']]\n",
+  "fail": "wrong_output",
+  "public": "python3 -B test_public.py"
+}

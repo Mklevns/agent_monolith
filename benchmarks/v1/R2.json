@@ -1,0 +1,17 @@
+{
+  "task": "Fix the ownership error in summarize without changing its public signature. Return comma-joined words and the original count. Preserve duplicates and order. Reproduce with mkdir -p target && rustc --edition=2021 public.rs -o target/test && ./target/test. Only edit src/lib.rs.",
+  "base": {
+    "src/lib.rs": "pub fn summarize(words: Vec<String>) -> (String, usize) {\n    let joined = words.into_iter().collect::<Vec<_>>().join(\",\");\n    (joined, words.len())\n}\n",
+    "public.rs": "#[path=\"src/lib.rs\"] mod lib;\nfn main(){ assert_eq!(lib::summarize(vec![\"hi\".into()]), (\"hi\".into(),1)); }\n"
+  },
+  "fix": {
+    "src/lib.rs": "pub fn summarize(words: Vec<String>) -> (String, usize) {\n    let joined = words.join(\",\");\n    (joined, words.len())\n}\n"
+  },
+  "hidden": {
+    "oracle.rs": "extern crate words;\nfn main(){\n let f:fn(Vec<String>)->(String,usize)=words::summarize;\n println!(\"{:?} {:?}\",f(vec![]),f(vec![\"π\".into(),\"a\".into(),\"π\".into()]));\n}\n"
+  },
+  "command": "mkdir -p target && rustc --edition=2021 --crate-type lib --crate-name words src/lib.rs -o target/libwords.rlib && rustc --edition=2021 oracle.rs --extern words=target/libwords.rlib -o target/check && ./target/check",
+  "expected": "(\"\", 0) (\"π,a,π\", 3)\n",
+  "fail": "E0382",
+  "public": "mkdir -p target && rustc --edition=2021 public.rs -o target/test && ./target/test"
+}

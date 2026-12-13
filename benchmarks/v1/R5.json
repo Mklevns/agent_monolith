@@ -1,0 +1,17 @@
+{
+  "task": "Decode the concatenated UTF-8 stream across chunk boundaries. Reject invalid input including an incomplete final character. Keep decode's signature. Reproduce with mkdir -p target && rustc --edition=2021 public.rs -o target/test && ./target/test. Only edit stream.rs.",
+  "base": {
+    "stream.rs": "pub fn decode(xs: &[&[u8]]) -> Result<String, std::str::Utf8Error> {\n    xs.iter().map(|x| std::str::from_utf8(x)).collect()\n}\n",
+    "public.rs": "mod stream;\nfn main(){assert!(stream::decode(&[&[195],&[169]]).is_ok());}\n"
+  },
+  "fix": {
+    "stream.rs": "pub fn decode(xs: &[&[u8]]) -> Result<String, std::str::Utf8Error> {\n    std::str::from_utf8(&xs.concat()).map(String::from)\n}\n"
+  },
+  "hidden": {
+    "oracle.rs": "mod stream;\nfn main(){\n let b=\"aπ🚀\".as_bytes();\n for i in 0..=b.len(){ println!(\"{}\",stream::decode(&[&b[..i],&b[i..]]).unwrap()); }\n println!(\"{}\",stream::decode(&[&[240,159]]).is_err());\n}\n"
+  },
+  "command": "mkdir -p target && rustc --edition=2021 oracle.rs -o target/check && ./target/check",
+  "expected": "aπ🚀\naπ🚀\naπ🚀\naπ🚀\naπ🚀\naπ🚀\naπ🚀\naπ🚀\ntrue\n",
+  "fail": "panicked",
+  "public": "mkdir -p target && rustc --edition=2021 public.rs -o target/test && ./target/test"
+}

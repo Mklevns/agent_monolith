@@ -1,0 +1,216 @@
+"""Rootless Podman boundary. No bind mounts, network fallback or implicit pulls."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import subprocess
+import time
+import uuid
+
+from .snapshot import validate
+
+REQUIRED=set("nonroot caps no_privs seccomp label private_net mounts root_ro cpu memory swap pids workspace temp canary".split())
+HELPER=["/usr/bin/python3","-I","-B","/opt/inside.py"]
+LABEL="io.agent-harness.phase1=managed"
+LOG_LIMIT=65536
+
+
+def require(values):
+    if set(values)!=REQUIRED or any(v is not True for v in values.values()):
+        raise RuntimeError("isolation check failed: "+repr(values))
+
+
+def bounded(argv,env,timeout,limit=LOG_LIMIT,data=b"",sink=None):
+    """Drain both pipes, retain a bounded prefix and kill the client group on expiry."""
+    start=time.monotonic()
+    proc=subprocess.Popen(argv,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,start_new_session=True)
+    buffers=[bytearray(),bytearray()]
+    total=0
+    expired=False
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout,selectors.EVENT_READ,0)
+            sel.register(proc.stderr,selectors.EVENT_READ,1)
+            if data:
+                sel.register(proc.stdin,selectors.EVENT_WRITE,2)
+            else:
+                proc.stdin.close()
+            view=memoryview(data)
+            while sel.get_map():
+                left=timeout-(time.monotonic()-start)
+                if left<=0:
+                    raise subprocess.TimeoutExpired(argv,timeout)
+                for key,_ in sel.select(left):
+                    if key.data==2:
+                        try:
+                            view=view[os.write(key.fd,view[:4096]):]
+                        except BrokenPipeError:
+                            view=view[:0]
+                        if view:
+                            continue
+                    else:
+                        b=os.read(key.fd,65536)
+                        if b:
+                            if sink is not None and key.data == 0:
+                                sink(b)
+                                continue
+                            buffers[key.data].extend(b[:max(0,limit-total)])
+                            total+=len(b)
+                            continue
+                    sel.unregister(key.fileobj)
+                    key.fileobj.close()
+            proc.wait(max(0,timeout-time.monotonic()+start))
+    except subprocess.TimeoutExpired:
+        expired=True
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid,signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.wait()
+        for stream in (proc.stdin,proc.stdout,proc.stderr):
+            stream.close()
+    return dict(code=proc.returncode,timeout=expired,omitted=max(0,total-limit),
+                stdout=buffers[0].decode(errors="replace"),stderr=buffers[1].decode(errors="replace"),
+                seconds=time.monotonic()-start)
+
+
+def checked(r):
+    if r["timeout"] or r["code"] or r["omitted"]:
+        raise RuntimeError(f"Podman or helper failed ({r['code']}): "+r["stderr"][:800])
+    return r["stdout"].strip()
+
+
+def flags(name,image,lease,memory_mb=1024):
+    if memory_mb not in (128, 1024):
+        raise ValueError("invalid memory profile")
+    if not re.fullmatch("[0-9a-f]{64}",image):
+        raise ValueError("require exact image ID")
+    return ["run","-d","--name",name,"--label",LABEL,"--pull=never","--network=none",
+            "--no-hosts","--no-hostname","--http-proxy=false","--log-driver=none",
+            "--user=10001:10001","--passwd=false","--cap-drop=all","--security-opt=no-new-privileges",
+            "--read-only","--read-only-tmpfs=false","--pids-limit=64","--cpus=2",
+            f"--memory={memory_mb}m",f"--memory-swap={memory_mb}m","--ulimit=core=0:0","--ulimit=nofile=256:256",
+            # The Rust fixture runs its compiled binary under /work. Podman 6.2
+            # rejects the kernel's nr_inodes option in --tmpfs.
+            "--tmpfs=/work:rw,exec,nosuid,nodev,size=64m,mode=1777",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
+            "--env=HOME=/tmp","--env=PATH=/usr/bin:/bin","--env=LANG=C.UTF-8",
+            "--workdir=/work","--timeout",str(lease),image,"/usr/bin/sleep",str(lease)]
+
+
+class Runner:
+    def __init__(self,state):
+        if state.is_symlink():
+            raise ValueError("refuse symlinked state directory")
+        self.state=state.resolve()
+        self.state.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if self.state.stat().st_uid != os.getuid() or self.state.stat().st_mode & 0o077:
+            raise ValueError("runner state must be private to the current user")
+        config=self.state/"config"
+        (config/"containers").mkdir(parents=True,exist_ok=True)
+        # Podman 6.2 looks for subscription mounts relative to HOME, not XDG_CONFIG_HOME.
+        # Select our file explicitly without changing the user's HOME or global config.
+        self.mounts_file=config/"containers/mounts.conf"
+        self.mounts_file.write_text("# no host secrets\n")
+        self.env={k:os.environ[k] for k in ("HOME","USER","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
+        self.env.update(PATH="/usr/bin:/bin",LC_ALL="C",XDG_CONFIG_HOME=str(config))
+        self.journal=self.state/"active"
+        self.image=None
+        self.metrics=[]
+
+    def pod(self,*args,timeout=30,limit=LOG_LIMIT,data=b"",sink=None):
+        return bounded(["/usr/bin/podman","--default-mounts-file",str(self.mounts_file),*args],
+                       self.env,timeout,limit,data,sink)
+
+    def prepare(self,archive):
+        info=json.loads(checked(self.pod("info","--format=json")))
+        host=info["host"]
+        security=host["security"]
+        if (os.getuid()==0 or not security.get("rootless") or not security.get("selinuxEnabled")
+                or not security.get("seccompEnabled") or host["cgroupVersion"]!="v2"
+                or Path("/sys/fs/selinux/enforce").read_text().strip()!="1"):
+            raise RuntimeError("rootless, SELinux enforcement, seccomp and cgroup v2 required")
+        self.reap()
+        image=checked(self.pod("import",str(archive.resolve()),timeout=180)).removeprefix("sha256:")
+        if not re.fullmatch("[0-9a-f]{64}",image):
+            raise RuntimeError("missing imported image ID")
+        self.image=image
+        return image
+
+    def remove(self,name):
+        if not re.fullmatch("ah-m1-[0-9a-f]{32}",name):
+            raise RuntimeError("invalid recovery record")
+        start=time.monotonic()
+        status=self.pod("container","exists",name,timeout=2)
+        if status["timeout"] or status["code"] not in (0,1):
+            raise RuntimeError("unable to verify container state")
+        if status["code"]==0:
+            label=checked(self.pod("inspect","--format",'{{index .Config.Labels "io.agent-harness.phase1"}}',name,timeout=2))
+            if label!="managed":
+                raise RuntimeError("refuse removal of an unrelated container")
+            checked(self.pod("rm","-f","-t","0",name,timeout=4))
+        check=self.pod("container","exists",name,timeout=2)
+        if check["code"]!=1 or check["timeout"]:
+            raise RuntimeError("teardown unconfirmed")
+        self.journal.unlink(missing_ok=True)
+        return time.monotonic()-start
+
+    def reap(self):
+        if self.journal.exists():
+            return self.remove(self.journal.read_text().strip())
+        return 0.0
+
+    @contextmanager
+    def lock(self):
+        with (self.state/"lock").open("a") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            yield
+
+    @contextmanager
+    def container(self,timeout,canary,memory_mb=1024):
+        self.reap()
+        name="ah-m1-"+uuid.uuid4().hex
+        args=flags(name,self.image,timeout+60,memory_mb)
+        tmp=self.state/"next"
+        tmp.write_text(name)
+        tmp.replace(self.journal)
+        metric={"name":name}
+        self.metrics.append(metric)
+        try:
+            start=time.monotonic()
+            checked(self.pod(*args))
+            checks=json.loads(checked(self.pod("exec",name,*HELPER,"inspect",str(canary))))
+            issues=checks.pop("mount_issues", None)
+            metric.update(checks=checks,startup_s=time.monotonic()-start,mount_issues=issues)
+            if issues:
+                raise RuntimeError("rejected container mounts: "+json.dumps(issues))
+            if issues != []:
+                raise RuntimeError("missing mount inspection details")
+            require(checks)
+            yield name
+        finally:
+            metric["teardown_s"]=self.remove(name)
+
+    def run(self,tree,allowed,argv,timeout=15,canary="/host-secret"):
+        if type(timeout) is not int or not 1<=timeout<=600:
+            raise ValueError("timeout outside policy")
+        validate(tree,allowed)
+        if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):
+            raise ValueError("argv required")
+        with self.container(timeout,canary) as name:
+            checked(self.pod("exec","-i",name,*HELPER,"seed",data=json.dumps(tree).encode()))
+            r=self.pod("exec",name,*argv,timeout=timeout)
+            if r["timeout"] or r["code"] in (125,126,127):
+                return r,tree
+            # Export is untrusted. Even descendants in the container cannot select host paths.
+            body=checked(self.pod("exec","-i",name,*HELPER,"collect",limit=26*1024**2,
+                                  data=json.dumps(sorted(allowed)).encode()))
+            result=validate(json.loads(body),allowed)
+        return r,result

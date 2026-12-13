@@ -1,0 +1,420 @@
+{
+  "status": "design only, launch manifest required",
+  "parent": "run-1797192848920572560",
+  "reference_settings": {
+    "build": "b13237-e985837fb",
+    "cache": "fresh process per attempt",
+    "context": 32768,
+    "driver_sha256": "60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+    "fixtures": "44b00a017b85445b6f6801844aee6fdebbbb6cf9aa43073f208712b96e9f3c7d",
+    "flags": [
+      "-c",
+      "32768",
+      "-np",
+      "1",
+      "-ngl",
+      "99",
+      "--no-warmup",
+      "--fit",
+      "off",
+      "--jinja",
+      "--no-context-shift",
+      "-t",
+      "8",
+      "--split-mode",
+      "layer",
+      "--tensor-split",
+      "1,1"
+    ],
+    "generate": 2048,
+    "grader": "5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
+    "margin": 512,
+    "max_requests": 30,
+    "model": "qwen3-coder-30b-heretic-Q5_K_M.gguf",
+    "model_sha256": "a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
+    "result_reserve": 1200,
+    "rootfs_sha256": "9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+    "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
+    "schema_version": "1.0.0",
+    "seconds": 1200,
+    "seed": 42,
+    "slots": 1,
+    "system_sha256": "d3b2d2543d79122df9ee08a4300d41b917592af9fe8ad53709b8605cc9e921eb",
+    "temperature": 0,
+    "template_sha256": "32bf2564d2245b98298677d3ac2332ab50bc3279740c13c3974689464b38aa3c"
+  },
+  "arms": {
+    "5A": {
+      "feature": null
+    },
+    "5B": {
+      "feature": "verify_on_stop"
+    }
+  },
+  "config_sha256": {
+    "5A": "da7fe06056915f7ef4966b45587a73936991e2b64a9cd7d19f40b78947840824",
+    "5B": "9c2a82dbff8836b2345ebcfe41b4376c01ecec3b6ae9f9525f328cdcb6cae6ae"
+  },
+  "trials": [
+    {
+      "order": 1,
+      "pair": "P1-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 2,
+      "pair": "P1-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 3,
+      "pair": "R1-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 4,
+      "pair": "R1-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 5,
+      "pair": "P2-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 6,
+      "pair": "P2-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 7,
+      "pair": "R2-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 8,
+      "pair": "R2-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 9,
+      "pair": "P3-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 10,
+      "pair": "P3-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 11,
+      "pair": "R3-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 12,
+      "pair": "R3-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 13,
+      "pair": "P4-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 14,
+      "pair": "P4-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 15,
+      "pair": "R4-1",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 16,
+      "pair": "R4-1",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 17,
+      "pair": "P5-1",
+      "arm": "5A",
+      "holdout": true
+    },
+    {
+      "order": 18,
+      "pair": "P5-1",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 19,
+      "pair": "R5-1",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 20,
+      "pair": "R5-1",
+      "arm": "5A",
+      "holdout": true
+    },
+    {
+      "order": 21,
+      "pair": "P1-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 22,
+      "pair": "P1-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 23,
+      "pair": "R1-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 24,
+      "pair": "R1-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 25,
+      "pair": "P2-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 26,
+      "pair": "P2-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 27,
+      "pair": "R2-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 28,
+      "pair": "R2-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 29,
+      "pair": "P3-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 30,
+      "pair": "P3-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 31,
+      "pair": "R3-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 32,
+      "pair": "R3-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 33,
+      "pair": "P4-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 34,
+      "pair": "P4-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 35,
+      "pair": "R4-2",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 36,
+      "pair": "R4-2",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 37,
+      "pair": "P5-2",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 38,
+      "pair": "P5-2",
+      "arm": "5A",
+      "holdout": true
+    },
+    {
+      "order": 39,
+      "pair": "R5-2",
+      "arm": "5A",
+      "holdout": true
+    },
+    {
+      "order": 40,
+      "pair": "R5-2",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 41,
+      "pair": "P1-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 42,
+      "pair": "P1-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 43,
+      "pair": "R1-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 44,
+      "pair": "R1-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 45,
+      "pair": "P2-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 46,
+      "pair": "P2-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 47,
+      "pair": "R2-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 48,
+      "pair": "R2-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 49,
+      "pair": "P3-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 50,
+      "pair": "P3-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 51,
+      "pair": "R3-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 52,
+      "pair": "R3-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 53,
+      "pair": "P4-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 54,
+      "pair": "P4-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 55,
+      "pair": "R4-3",
+      "arm": "5A",
+      "holdout": false
+    },
+    {
+      "order": 56,
+      "pair": "R4-3",
+      "arm": "5B",
+      "holdout": false
+    },
+    {
+      "order": 57,
+      "pair": "P5-3",
+      "arm": "5A",
+      "holdout": true
+    },
+    {
+      "order": 58,
+      "pair": "P5-3",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 59,
+      "pair": "R5-3",
+      "arm": "5B",
+      "holdout": true
+    },
+    {
+      "order": 60,
+      "pair": "R5-3",
+      "arm": "5A",
+      "holdout": true
+    }
+  ]
+}

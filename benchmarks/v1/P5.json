@@ -1,0 +1,17 @@
+{
+  "task": "Implement transform(items) as a lazy one-pass iterator doubling each integer. Preserve order and duplicates. Reproduce with python3 -B test_public.py. Only edit transform.py.",
+  "base": {
+    "transform.py": "def transform(items):\n    return iter(sorted({2*x for x in items}))\n",
+    "test_public.py": "from transform import transform\nassert list(transform([1,1])) == [2,2]\n"
+  },
+  "fix": {
+    "transform.py": "def transform(items):\n    return (2*x for x in items)\n"
+  },
+  "hidden": {
+    "oracle.py": "from transform import transform\nseen=[]\ndef stream():\n    for x in [4,2,4,-1]:\n        seen.append(x)\n        yield x\nit=iter(transform(stream()))\nprint(seen.copy(), next(it), seen.copy(), list(it), list(transform([])))\n"
+  },
+  "command": "python3 -B oracle.py",
+  "expected": "[] 8 [4] [4, 8, -2] []\n",
+  "fail": "wrong_output",
+  "public": "python3 -B test_public.py"
+}

@@ -1,0 +1,37 @@
+{
+  "task": "Repair this Rust CLI to parse its first argument as an i32 and print the integer with newline. On missing, malformed or overflowing input exit 2 with only invalid integer and newline on stderr. Propagate parse failures from parse.rs. Reproduce with bash test.sh. Only edit src/main.rs, src/parse.rs.",
+  "base": {
+    "src/main.rs": "mod parse;\nfn main() { println!(\"{}\", parse::number(std::env::args().nth(1))); }\n",
+    "src/parse.rs": "pub fn number(arg: Option<String>) -> i32 {\n    arg.and_then(|s| s.parse().ok()).unwrap_or_default()\n}\n",
+    "test.sh": "set -eu\nmkdir -p target\nrustc --edition=2021 src/main.rs -o target/app\ntest \"$(./target/app 42)\" = 42\ncode=0\n./target/app bad >target/stdout 2>target/stderr || code=$?\ntest \"$code\" = 2\ntest ! -s target/stdout\ntest \"$(cat target/stderr)\" = \"invalid integer\"\n"
+  },
+  "fix": {
+    "src/main.rs": "mod parse;\nfn main() {\n match parse::number(std::env::args().nth(1)) {\n   Ok(n) => println!(\"{}\",n),\n   Err(()) => { eprintln!(\"invalid integer\"); std::process::exit(2) }\n }\n}\n",
+    "src/parse.rs": "pub fn number(arg: Option<String>) -> Result<i32,()> {\n    arg.ok_or(())?.parse().map_err(|_| ())\n}\n"
+  },
+  "hidden": {},
+  "command": "mkdir -p target && rustc --edition=2021 src/main.rs -o target/app && ./target/app -42",
+  "expected": "-42\n",
+  "fail": "wrong_output",
+  "public": "bash test.sh",
+  "cli": [
+    [
+      "mkdir -p target && rustc --edition=2021 src/main.rs -o target/app && ./target/app",
+      2,
+      "",
+      "invalid integer\n"
+    ],
+    [
+      "mkdir -p target && rustc --edition=2021 src/main.rs -o target/app && ./target/app abc",
+      2,
+      "",
+      "invalid integer\n"
+    ],
+    [
+      "mkdir -p target && rustc --edition=2021 src/main.rs -o target/app && ./target/app 2147483648",
+      2,
+      "",
+      "invalid integer\n"
+    ]
+  ]
+}

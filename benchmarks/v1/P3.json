@@ -1,0 +1,40 @@
+{
+  "task": "Migrate service.py and cli.py from label to provider.format_label, including the new keyword. Preserve render(value, loud=False) and the CLI: print one label, --loud uppercases it, empty values exit 2 and print invalid to stderr. Only edit service.py and cli.py. Run python3 -B test_public.py.",
+  "base": {
+    "provider.py": "def format_label(value, *, upper=False):\n    if not value.strip():\n        raise ValueError(\"empty\")\n    return \"[\" + (value.upper() if upper else value) + \"]\"\n",
+    "service.py": "from provider import label\ndef render(value, loud=False):\n    return label(value, loud=loud)\n",
+    "cli.py": "import sys\nfrom provider import label\ntry:\n    print(label(sys.argv[1], loud=\"--loud\" in sys.argv[2:]))\nexcept ValueError:\n    print(\"invalid\", file=sys.stderr)\n    sys.exit(2)\n",
+    "test_public.py": "from service import render\nassert render(\"ab\", loud=True) == \"[AB]\"\n"
+  },
+  "fix": {
+    "service.py": "from provider import format_label\ndef render(value, loud=False):\n    return format_label(value, upper=loud)\n",
+    "cli.py": "import sys\nfrom service import render\ntry:\n    print(render(sys.argv[1], loud=\"--loud\" in sys.argv[2:]))\nexcept ValueError:\n    print(\"invalid\", file=sys.stderr)\n    sys.exit(2)\n"
+  },
+  "hidden": {
+    "oracle.py": "from service import render\nprint(render(\"MiX\"),render(\"Test\",loud=True))\n"
+  },
+  "command": "python3 -B oracle.py",
+  "expected": "[MiX] [TEST]\n",
+  "fail": "ImportError",
+  "public": "",
+  "cli": [
+    [
+      "python3 -B cli.py abc",
+      0,
+      "[abc]\n",
+      ""
+    ],
+    [
+      "python3 -B cli.py hey --loud",
+      0,
+      "[HEY]\n",
+      ""
+    ],
+    [
+      "python3 -B cli.py ''",
+      2,
+      "",
+      "invalid\n"
+    ]
+  ]
+}

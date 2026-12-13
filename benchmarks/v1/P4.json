@@ -1,0 +1,18 @@
+{
+  "task": "Diagnose the failing normalization case in the noisy pytest suite. Keep the API and preserve existing passing behavior. The script emits lots of output. Reproduce with bash run.sh. Only edit normalize.py.",
+  "base": {
+    "normalize.py": "def normalize(s):\n    return s.strip().lower()\n",
+    "test_public.py": "from normalize import normalize\ndef test_normalize():\n    assert normalize(\"  A b \") == \"a b\"\n    assert normalize(\"Straße\") == \"strasse\", \"unicode casefold required\"\n",
+    "run.sh": "python3 -B -c 'print(\"setup \"*1200)'\npython3 -B -m pytest -q -p no:cacheprovider test_public.py\nstatus=$?\npython3 -B -c 'print(\"cleanup \"*1200)'\nexit \"$status\"\n"
+  },
+  "fix": {
+    "normalize.py": "def normalize(s):\n    return s.strip().casefold()\n"
+  },
+  "hidden": {
+    "oracle.py": "from normalize import normalize\nfor value in [\"  A  b \", \"Maße\", \"Σς\", \"  \", \"Straße\"]:\n    print(repr(normalize(value)))\n"
+  },
+  "command": "python3 -B oracle.py",
+  "expected": "'a  b'\n'masse'\n'σσ'\n''\n'strasse'\n",
+  "fail": "wrong_output",
+  "public": "bash run.sh"
+}
