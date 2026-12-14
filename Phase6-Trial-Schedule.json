@@ -1,11 +1,17 @@
 {
   "status": "design only, launch manifest required",
+  "host_pins": "pending",
   "parent": "run-1797192848920572560",
+  "superseded_host_values": {
+    "rootfs_sha256": "9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+    "driver_sha256": "60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+    "grader": "5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637"
+  },
   "reference_settings": {
     "build": "b13237-e985837fb",
     "cache": "fresh process per attempt",
     "context": 32768,
-    "driver_sha256": "60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+    "driver_sha256": null,
     "fixtures": "44b00a017b85445b6f6801844aee6fdebbbb6cf9aa43073f208712b96e9f3c7d",
     "flags": [
       "-c",
@@ -27,13 +33,13 @@
       "1,1"
     ],
     "generate": 2048,
-    "grader": "5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
+    "grader": null,
     "margin": 512,
     "max_requests": 30,
     "model": "qwen3-coder-30b-heretic-Q5_K_M.gguf",
     "model_sha256": "a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
     "result_reserve": 1200,
-    "rootfs_sha256": "9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+    "rootfs_sha256": null,
     "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
     "schema_version": "1.0.0",
     "seconds": 1200,
@@ -52,8 +58,8 @@
     }
   },
   "config_sha256": {
-    "5A": "da7fe06056915f7ef4966b45587a73936991e2b64a9cd7d19f40b78947840824",
-    "5B": "9c2a82dbff8836b2345ebcfe41b4376c01ecec3b6ae9f9525f328cdcb6cae6ae"
+    "5A": "4be1eabe595483bb1bc97c88427d94000b465b1a9da7f7f59c3d2626cc473bca",
+    "5B": "37613de1b5713fe6e31bbe2055a6cccd0ff1b7a6cf0fb79c266564e5f948a5b9"
   },
   "trials": [
     {
