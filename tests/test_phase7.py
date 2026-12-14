@@ -9,9 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agent_harness.benchmarks import phase4
+from agent_harness.benchmarks import phase4, run7
 from agent_harness.benchmarks import preflight7 as pre
-from agent_harness.benchmarks import run7
 
 
 def finish(
@@ -70,7 +69,9 @@ class Design(unittest.TestCase):
             attempt = root / "7B" / "S1-1"
             attempt.mkdir(parents=True)
             (attempt / "result.json").write_text(
-                json.dumps(dict(status="failed_checks", requests=2, tokens=dict(prompt=10, generated=5)))
+                json.dumps(
+                    dict(status="failed_checks", requests=2, tokens=dict(prompt=10, generated=5))
+                )
             )
             events = [
                 dict(kind="rejected", code="denied"),
@@ -95,13 +96,89 @@ class Design(unittest.TestCase):
                 patch.object(run7.q, "qualify", return_value={"status": "pass"}),
                 patch.object(phase4, "validate", return_value={"status": "pass"}) as validate,
                 patch.object(run7.q, "load", return_value={}),
-                patch.object(run7.run6, "manifest", return_value={"provenance": {"commit": "test"}}),
+                patch.object(
+                    run7.run6, "manifest", return_value={"provenance": {"commit": "test"}}
+                ),
                 patch.object(run7, "requalify", return_value=("bridge", "controls")),
                 patch.object(pre, "check_manifest"),
             ):
-                run7.freeze(root, {"rules_sha256": "rules"}, None)
+                run7.freeze(root, {"rules_sha256": "rules", "host_pins": "pinned"}, None)
             validate.assert_called_once_with(root)
             self.assertTrue((root / "launch.json").is_file())
+
+
+HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
+
+
+class HostPins(unittest.TestCase):
+    def test_committed_schedule_is_pending(self):
+        spec = pre.design()
+        self.assertEqual(spec["host_pins"], "pending")
+        self.assertTrue(all(spec["reference_settings"][k] is None for k in pre.HOST_KEYS))
+        with self.assertRaises(ValueError):
+            pre.require_pinned(spec)
+
+    def test_pinned_build_keeps_phase6_settings(self):
+        spec = pre.build(HOST)
+        pre.validate(spec)
+        pre.require_pinned(spec)
+        parent = json.loads(pre.p6.SCHEDULE.read_text())["reference_settings"]
+        for key, value in parent.items():
+            want = HOST[key] if key in pre.HOST_KEYS else value
+            self.assertEqual(spec["reference_settings"][key], want, key)
+
+    def test_rejects_drift_and_bad_pins(self):
+        for pins in (
+            dict(HOST, grader="x"),
+            {"rootfs_sha256": "a" * 64},
+            dict(HOST, extra="d" * 64),
+        ):
+            with self.assertRaises(ValueError):
+                pre.build(pins)
+        spec = pre.build(HOST)
+        spec["reference_settings"]["seed"] = 7
+        with self.assertRaises(ValueError):
+            pre.validate(spec)
+        spec = pre.build(HOST)
+        spec["host_pins"] = "pending"
+        with self.assertRaises(ValueError):
+            pre.validate(spec)
+
+    def requalify(self, spec):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            runner = type("R", (), {"benchmark_scope": False})()
+            runner.lock = lambda: __import__("contextlib").nullcontext()
+            with (
+                patch.object(run7, "Runner", return_value=runner),
+                patch.object(run7.benchmark_image, "build", return_value=HOST["rootfs_sha256"]),
+                patch.object(run7.q, "profile") as profile,
+                patch.object(run7.q, "identity", return_value=HOST["grader"]),
+                patch.object(run7.codemode, "qualify", return_value=dict(status="pass", checks={})),
+                patch.object(
+                    run7.bench, "controls", side_effect=lambda r, d, k, f: (d / f).write_text("{}")
+                ),
+                patch.object(
+                    run7,
+                    "digest",
+                    side_effect=lambda p: (
+                        HOST["driver_sha256"] if p == Path("routes") else "e" * 64
+                    ),
+                ),
+            ):
+                run7.requalify(root, spec, Path("model.gguf"))
+                profile.assert_called_once_with(
+                    runner, Path("model.gguf"), HOST["rootfs_sha256"], ("driver_sha256",)
+                )
+                return json.loads((root / "host_pins.json").read_text())
+
+    def test_requalify_reports_host_pins(self):
+        self.assertEqual(self.requalify(pre.design())["host_pins"], HOST)
+
+    def test_requalify_checks_existing_pins(self):
+        self.assertEqual(self.requalify(pre.build(HOST))["host_pins"], HOST)
+        with self.assertRaises(RuntimeError):
+            self.requalify(pre.build(dict(HOST, driver_sha256="f" * 64)))
 
 
 class Rules(unittest.TestCase):

@@ -60,7 +60,11 @@ def identity():
     )
 
 
-def profile(runner, model, image_hash):
+def profile(runner, model, image_hash, exempt=()):
+    """Compare the live strict profile with the parent baseline.
+
+    exempt names host-built values (Phase 7: driver_sha256) that a later campaign pins in
+    its own schedule instead of inheriting from the parent baseline."""
     old = load(OLD)
     ensure(
         sha(encoded(old)) == BASELINE and old["source_revision"] == PARENT,
@@ -69,7 +73,14 @@ def profile(runner, model, image_hash):
     current = runtime.preflight(runner, model, benchmark_image=(IMAGE, image_hash))
     current["rootfs_sha256"] = image_hash
     for k, v in current.items():
-        if k not in ("source_revision", "image_id", "model_identity", "rootfs_sha256", "flags"):
+        if k not in (
+            "source_revision",
+            "image_id",
+            "model_identity",
+            "rootfs_sha256",
+            "flags",
+            *exempt,
+        ):
             ensure(old[k] == v, "profile drift: " + k)
     ensure(current["flags"][2:] == old["flags"][2:], "flag drift")
     return current
@@ -103,7 +114,7 @@ def log_probe(runner):
         s.close()
 
 
-def qualify(root, model):
+def qualify(root, model, exempt=()):
     start = identity()
     registry = plan()
     ensure(registry == plan(), "nondeterministic fixtures")
@@ -115,7 +126,7 @@ def qualify(root, model):
     r = Runner(ROOT)
     with r.lock():
         image = benchmark_image.build()
-        profile_data = profile(r, model, image)
+        profile_data = profile(r, model, image, exempt)
         store(root / "profile.json", profile_data)
         versions = checked(
             r.run(
