@@ -34,6 +34,9 @@ def register(commands):
     phase5.configure(
         commands.add_parser("phase5", help="Plan, qualify, run or audit paired experiments")
     )
+    from . import evals
+
+    evals.configure(commands.add_parser("eval", help="Run, summarize or compare a task set"))
     for name, summary in (
         ("doctor", "Record host, model and GPU diagnostics"),
         ("cpu", "Run CPU inference probes"),

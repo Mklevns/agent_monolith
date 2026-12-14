@@ -27,6 +27,10 @@ from . import qualification as q
 from .sweep import memory_stats, monitor
 
 pause = False
+RETIRED = (
+    "retired 2026-12-14: this schedule pins the pre-requalification image. Its results are "
+    "historical. Use `agent-harness eval run` for new runs. `audit` still reads old evidence."
+)
 # Pinned by the campaign schedule instead of the parent baseline (routes.cpp has changed).
 EXEMPT = ("driver_sha256",)
 
@@ -398,6 +402,8 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("--pin")
     args = parser.parse_args()
+    if args.action != "audit":
+        parser.error("Phase 6 " + RETIRED)
     root = args.root.resolve()
     ensure(not root.is_relative_to(Path.cwd()), "external evidence required")
     os.umask(0o077)
