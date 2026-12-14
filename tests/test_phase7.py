@@ -3,7 +3,11 @@
 import sqlite3
 import unittest
 from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from agent_harness.benchmarks import phase4
 from agent_harness.benchmarks import preflight7 as pre
 from agent_harness.benchmarks import run7
 
@@ -57,6 +61,23 @@ class Design(unittest.TestCase):
             self.assertEqual(
                 pre.rebuild(db, rows, [dict(rows[0], kind="start", manifest="m")], "m"), "invalid"
             )
+
+    def test_freeze_uses_relocated_qualification_validator(self):
+        with TemporaryDirectory() as td:
+            root = Path(td) / "campaign"
+            with (
+                patch.object(pre, "provenance", return_value={"commit": "test"}),
+                patch.object(run7.phase3, "gates"),
+                patch.object(run7.q, "qualify", return_value={"status": "pass"}),
+                patch.object(phase4, "validate", return_value={"status": "pass"}) as validate,
+                patch.object(run7.q, "load", return_value={}),
+                patch.object(run7.run6, "manifest", return_value={"provenance": {"commit": "test"}}),
+                patch.object(run7, "requalify", return_value=("bridge", "controls")),
+                patch.object(pre, "check_manifest"),
+            ):
+                run7.freeze(root, {"rules_sha256": "rules"}, None)
+            validate.assert_called_once_with(root)
+            self.assertTrue((root / "launch.json").is_file())
 
 
 class Rules(unittest.TestCase):

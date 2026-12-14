@@ -23,7 +23,7 @@ from ..common import digest, encoded, ensure, sha
 from ..journal import store
 from ..sandbox import Runner
 from . import benchmark as bench
-from . import metrics, phase3, run6
+from . import metrics, phase3, phase4, run6
 from . import preflight7 as pre
 from . import qualification as q
 
@@ -55,8 +55,6 @@ def requalify(root, spec, model):
 
 def freeze(root, spec, model):
     """Phase 6 freeze sequence plus the bridge and v3 control requalification."""
-    from agent_harness import phase4
-
     before = pre.provenance()
     root.mkdir(mode=0o700)
     phase3.gates(root)
