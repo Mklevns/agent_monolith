@@ -109,14 +109,15 @@ function render(){
  $('#crumbs').innerHTML=view==='runs'?'Runs '+icon('chev')+'<b>'+esc(run?.repo||'Workspace')+'</b>':label(view)
  const page=$('#page')
  if(view==='runtime'){
-  page.innerHTML='<h1>Runtime</h1><div class="stack panel">'+fact('Model',state.model)+fact('Profile','32,768 tokens · 1 slot · temperature 0 · seed 42')+fact('Budget','30 requests · 20 minutes')+fact('Verification','verify_on_stop · rootless Podman')+fact('Slot',state.active?'Busy':'Idle')+'</div>'+state.gpus.map(([id,name,used,total,util])=>card('GPU '+esc(id)+' · '+esc(name),'<p>'+num(used)+' / '+num(total)+' MiB memory · '+esc(util)+'% utilization</p>')).join('')+card('Registered repositories','<p>'+esc(state.repos.join('\n'))+'</p>');return
+  const rt=state.runtime
+  page.innerHTML='<h1>Runtime</h1><div class="stack panel">'+fact('Model',state.model)+fact('Backend',rt.endpoint?'Warm HTTP · '+rt.endpoint:'Routes · '+(rt.routes||'./routes'))+fact('Devices',rt.endpoint?'Server managed':'GPU '+(rt.gpus||'automatic')+' · '+rt.threads+' CPU threads')+fact('Context',num(rt.ctx)+' tokens · 1 slot')+fact('Budget',rt.max_requests+' requests · '+num(rt.timeout)+' s · '+num(rt.max_tokens)+' tokens per reply')+fact('Verification','verify_on_stop · rootless Podman')+fact('Slot',state.active?'Busy':'Idle')+'</div>'+state.gpus.map(([id,name,used,total,util])=>card('GPU '+esc(id)+' · '+esc(name),'<p>'+num(used)+' / '+num(total)+' MiB memory · '+esc(util)+'% utilization</p>')).join('')+card('Registered repositories','<p>'+esc(state.repos.join('\n'))+'</p>');return
  }
  if(view==='integrations'){
   page.innerHTML='<h1>Integrations</h1><div class="panel stack"><div class="pad"><h2 class="line">'+anti+' Antigravity</h2><p>Use monolith_draft in Antigravity to prepare a task here. Review the repository, files and check locally. Only you can start a run.</p></div>'+fact('Local MCP bridge',state.configured?'Configured':'Not configured')+fact('Last initialization',state.bridge?state.bridge.client+' · '+when(state.bridge.at):'Waiting for a client')+fact('Tools','monolith_draft · monolith_status')+'</div>'+card('Try in Antigravity','<p>Use monolith_draft to prepare a task to fix the pagination bug. Do not include secrets.</p><p>Restart Antigravity if you do not see the tools. The bridge returns the latest console status only. Patch text and logs stay here.</p>');return
  }
  if(!run){page.innerHTML='<div class="empty"><h2>No runs yet</h2>'+btn('new','plus','New run','primary')+'</div>';return}
  const busy=run.status==='running',peak=Math.max(...run.context,0),changes=(run.patch.match(/^diff --git /gm)||[]).length
- page.innerHTML='<div class="top"><div><div class="line"><h1>'+esc(run.title)+'</h1><span class="pill '+tone(run.status)+'">'+status(run.status)+label(run.status)+'</span></div><div class="meta"><span>'+icon('repo')+esc(run.repo)+'</span><span>'+icon('git')+'<code>'+esc(run.commit.slice(0,8))+'</code></span><span>'+icon('calendar')+esc(when(run.started))+'</span></div></div><div class="actions">'+(busy?btn('stop','stop','Stop run','bad'):(state.repos.includes(run.repo)?btn('rerun','retry','Re-run'):'')+(run.patch?btn('download','download','Download patch','primary'):''))+'</div></div><div class="stats">'+metric('clock','Duration',run.elapsed.toFixed(2),'s')+metric('running','Requests',run.requests,'/ 30')+metric('tokens','Generated',busy?'—':num(run.generated),'tokens')+metric('context','Peak context',peak?(peak/32768*100).toFixed(1)+'%':'—','',chart(run.context))+'</div><div class="tabs">'+['Changes','Activity','Verification','Task'].map((t,i)=>btn(t,['diff','running','shield','task'][i],t+(i===0?' <span class="count">'+changes+'</span>':''),'tab')).join('')+'</div><div id="body"></div>'
+ page.innerHTML='<div class="top"><div><div class="line"><h1>'+esc(run.title)+'</h1><span class="pill '+tone(run.status)+'">'+status(run.status)+label(run.status)+'</span></div><div class="meta"><span>'+icon('repo')+esc(run.repo)+'</span><span>'+icon('git')+'<code>'+esc(run.commit.slice(0,8))+'</code></span><span>'+icon('calendar')+esc(when(run.started))+'</span></div></div><div class="actions">'+(busy?btn('stop','stop','Stop run','bad'):(state.repos.includes(run.repo)?btn('rerun','retry','Re-run'):'')+(run.apply_command?btn('apply','copy','Copy apply command'):'')+(run.patch?btn('download','download','Download patch','primary'):''))+'</div></div><div class="stats">'+metric('clock','Duration',run.elapsed.toFixed(2),'s')+metric('running','Requests',run.requests,'/ '+Number(run.max_requests))+metric('tokens','Generated',busy?'—':num(run.generated),'tokens')+metric('context','Peak context',peak?(peak/run.ctx*100).toFixed(1)+'%':'—','',chart(run.context))+'</div><div class="tabs">'+['Changes','Activity','Verification','Task'].map((t,i)=>btn(t,['diff','running','shield','task'][i],t+(i===0?' <span class="count">'+changes+'</span>':''),'tab')).join('')+'</div><div id="body"></div>'
  renderTab()
 }
 async function refresh(force=false){
@@ -138,6 +139,43 @@ async function refresh(force=false){
  finally{loading=false;schedulePoll()}
 }
 const dialog=$('dialog'),form=$('form'),field=k=>form.elements.namedItem(k)
+const budgetKeys=['max_requests','timeout','ctx','max_tokens','threads']
+let available=new Set(),pickerVersion=0
+async function loadFiles(){
+ const version=++pickerVersion,repo=field('repo').value
+ available.clear();$('#pick').value='';$('#tracked').replaceChildren()
+ $('#paths').textContent=repo?'Loading…':'Select a repository'
+ if(!repo)return
+ try{
+  const {files}=await api('repos/'+encodeURIComponent(repo)+'/files')
+  if(version!==pickerVersion)return
+  available=new Set(files)
+  $('#paths').textContent=num(files.length)+' paths'
+  suggest()
+ }catch(err){if(version===pickerVersion)$('#paths').textContent='Type paths below'}
+}
+function suggest(){
+ const term=$('#pick').value.toLowerCase(),options=[]
+ for(const path of available){
+  if(path.toLowerCase().includes(term))options.push(new Option(path,path))
+  if(options.length===100)break
+ }
+ $('#tracked').replaceChildren(...options)
+}
+function addPath(role){
+ const path=$('#pick').value
+ if(!available.has(path)){$('#error').textContent='Select a tracked file first.';return}
+ for(const name of ['files','readonly','create']){
+  const paths=field(name).value.split('\n').map(s=>s.trim()).filter(s=>s&&s!==path)
+  if(name===role)paths.push(path)
+  field(name).value=paths.join('\n')
+ }
+ if(role==='readonly')$('details').open=true
+ $('#error').textContent='';$('#pick').value='';suggest();$('#pick').focus()
+}
+field('repo').onchange=loadFiles
+$('#pick').oninput=suggest
+$('#pick').onkeydown=e=>{if(e.key==='Enter')e.preventDefault()}
 function compose(mode){
  form.reset();$('#error').textContent=''
  field('repo').innerHTML=state.repos.map(n=>'<option>'+esc(n)+'</option>').join('')
@@ -148,11 +186,21 @@ function compose(mode){
  form.dataset.draft=mode==='draft'?state.draft.id:''
  if(mode==='draft')field('task').value=state.draft.task
  $('details').open=Boolean(field('readonly').value||field('create').value)
- dialog.showModal();field('task').focus()
+ $('#options').open=false
+ for(const k of budgetKeys){
+  field(k).placeholder=state.defaults[k]
+  if(mode==='rerun'&&run.runtime?.[k]!=null)field(k).value=run.runtime[k]
+ }
+ field('threads').disabled=Boolean(state.defaults.endpoint)
+ field('threads').parentElement.hidden=field('threads').disabled
+ loadFiles()
+ dialog.showModal();dialog.scrollTop=0;field('task').focus({preventScroll:true})
 }
 form.onsubmit=async e=>{
  e.preventDefault()
  const data=Object.fromEntries(new FormData(form))
+ data.share_check=field('share_check').checked
+ for(const key of budgetKeys){if(data[key])data[key]=Number(data[key]);else delete data[key]}
  for(const k of ['readonly','create','files'])data[k]=data[k].split('\n').map(s=>s.trim()).filter(Boolean)
  const submit=$('[type=submit]');submit.disabled=true
  try{
@@ -175,6 +223,8 @@ document.onclick=async e=>{
  else if(a==='close')dialog.close()
  else if(a==='stop'&&confirm('Interrupt this run?'))await api('stop',{id:run.id})
  else if(a==='dismiss'){await api('dismiss',{id:state.draft.id});await refresh()}
+ else if(a==='editable'||a==='readonly')addPath(a==='editable'?'files':'readonly')
+ else if(a==='apply'){await navigator.clipboard.writeText(run.apply_command);toast('Dry-run command copied')}
  else if(a==='download'){
   const link=document.createElement('a');link.download='monolith-'+run.id+'.patch';link.href=URL.createObjectURL(new Blob([run.patch]));link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
  }else if(el.dataset.copy!==undefined){await navigator.clipboard.writeText(patches[el.dataset.copy]);toast('File diff copied')}

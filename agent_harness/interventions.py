@@ -29,6 +29,8 @@ TESTS = {
 
 
 def prompt(task, config):
+    if config.get("share_check"):
+        task += "\nVerification command (runs independently after stop): " + config["check"]
     flag = config.get("feature")
     if flag == "code_mode":
         return (

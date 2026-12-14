@@ -1,6 +1,6 @@
 # Agent Monolith
 
-`agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The source checkout stays untouched.
+`agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The run leaves the source checkout untouched. Applying a reviewed patch is a separate command.
 
 Normal runs start a local `routes` driver linked to llama.cpp server handlers. It communicates over stdin and stdout and uses one inference slot. Only the optional `live` diagnostic connects to an existing HTTP server at `127.0.0.1:8080`.
 
@@ -72,7 +72,7 @@ agent-harness phase3 --self-test
 
 ## Run a task
 
-Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot driver with a 32,768-token context. Without a rootfs pin, production checks the cached archive against the installed helpers and rebuilds it when either helper changes. The first check can read the tar directly. Later checks use the archive and helper hashes in `.m1-cache/phase2.helpers.json`. A rootfs pin or strict benchmark run rejects a mismatched cached image without replacing it. Rerun Phase 2 after system package updates or to requalify a changed helper.
+Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot backend with the requested context. Without a rootfs pin, production checks the cached archive against the installed helpers and rebuilds it when either helper changes. The first check can read the tar directly. Later checks use the archive and helper hashes in `.m1-cache/phase2.helpers.json`. A rootfs pin or strict benchmark run rejects a mismatched cached image without replacing it. Rerun Phase 2 after system package updates or to requalify a changed helper.
 
 | Production option | Behavior |
 |---|---|
@@ -93,7 +93,7 @@ agent-harness run \
   --routes "$PWD/routes" \
   --model "$MODEL" \
   --repo "$REPO" \
-  --commit "$(git -C "$REPO" rev-parse --verify HEAD)" \
+  --commit HEAD \
   --file pagination.py \
   --read-only test_pagination.py \
   --task "Fix the off-by-one boundary error in pagination.py" \
@@ -101,7 +101,7 @@ agent-harness run \
   --json
 ```
 
-Supply the full 40-character lowercase SHA of the current HEAD and at least one existing input. Repeat these options for each relative path. Include all source and test dependencies the check needs.
+Select at least one existing input. Use the default HEAD or supply its full 40-character lowercase SHA. Repeat these options for each relative path. Include all source and test dependencies the check needs.
 
 | Option | Access |
 |---|---|
@@ -138,7 +138,7 @@ Keep evidence private. It can contain source snapshots, patches, task descriptio
 
 ## Tools and isolation
 
-The agent has 30 model requests and a 1,200-second deadline. Tool results are bounded by 4,000 characters and 1,200 tokens. Each sandbox invocation gets a fresh workspace with no network or host checkout mount, a read-only root filesystem and limits on processes, CPU, memory and storage.
+By default the agent has 30 model requests and a 1,200-second deadline. Tool results are bounded by 4,000 characters and 1,200 tokens. Each sandbox invocation gets a fresh workspace with no network or host checkout mount, a read-only root filesystem and limits on processes, CPU, memory and storage.
 
 | Tool | Behavior |
 |---|---|
@@ -197,3 +197,23 @@ Evaluated offline on Fedora 45 using `Qwen3-Coder-30B-A3B` (`Q5_K_M`, 32,768-tok
 * **Disabled optional features:** Workspace scope guidance, automatic post-edit hooks, completion reminders, working scratchpad notes, and mid-run context rebuilding were evaluated in Phase 5 and left **disabled** in v1.0.0 because they either regressed solve rates or never activated within the 32K window.
 * **Run-to-run variance at `temperature=0`:** Minor non-determinism in `llama.cpp` GPU execution still produces occasional variance across identical seeds (`seed=42`).
 * **Kernel trust boundary:** Rootless Podman containers share the host kernel; use a disposable VM if running untrusted or hostile repositories.
+
+### Selecting inputs and applying reviewed patches
+
+The default commit is HEAD. The manifest records its full SHA. Repeat `--dir src` or `--glob 'tests/*.py'` for editable tracked files and use `--read-only-dir` or `--read-only-glob` for protected inputs. Patterns use case-sensitive fnmatch, so `*` also matches slashes. Excluded paths are skipped. Empty selections, overlapping roles and more than 512 destinations fail.
+
+Use `recover --no-write` to audit an archive. Only apply trusted, reviewed evidence to a clean checkout at the original commit. The check leaves the checkout untouched. Applying changes the working tree without staging. Only an explicit `--allow-unverified` permits a completed unverified run.
+
+```sh
+agent-harness recover "$ATTEMPT" --no-write
+agent-harness apply "$ATTEMPT" --repo "$REPO" --check
+agent-harness apply "$ATTEMPT" --repo "$REPO"
+```
+
+Use `agent-harness rebuild-image [--state-dir DIR] [--json]` after host toolchain upgrades, or add `--rebuild-image` to a run. A mismatched rootfs pin leaves the previous archive intact. Progress goes to stderr on terminals. Override with `--verbose` or `--quiet`. Only use `--share-check` with a check command safe to reveal to the model. Independent verification still runs separately.
+
+Production budgets default to `--ctx 32768 --max-requests 30 --timeout 1200 --max-tokens 2048 --threads 8`. Run `agent-harness run --help` for ranges. The context must accommodate generation, tool results and framing. Strict suites retain their fixed budgets.
+
+### Warm inference
+
+Use `--endpoint http://127.0.0.1:8080` for a trusted, already running single-slot llama-server with the chat input-token route and a context at least as large as `--ctx`. This sends selected content and prompts to that process. The harness checks health, slot count, context, template and token counts. It leaves the server running and cannot guarantee a fresh KV cache. Optional `--model` checks only the reported filename. File-based driver and model pins are rejected. Use the process driver when those pins are required. Set GPU selection and threads on the server itself. No proxy or redirect is used.

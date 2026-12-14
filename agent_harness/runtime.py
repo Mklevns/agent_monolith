@@ -7,6 +7,7 @@ import tarfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .agent import (
     CTX,
@@ -24,8 +25,9 @@ from .cache import load_cache, remember
 from .common import MODEL_FAILURE, Record, digest, encoded, ensure, sha
 from .doctor import gpu_memory
 from .driver import flags_for, launch
+from .http_driver import HttpDriver, address
 from .image import build
-from .journal import recover, store
+from .journal import recover, store, sync_dir
 from .prompt import SYSTEM, request, user
 from .schema import TOOLS, VERSION, decode
 from .snapshot import manifest
@@ -77,6 +79,31 @@ def check_pins(actual: Record, pins: Record) -> None:
         ensure(actual.get(key) == value, "pin mismatch: " + key)
 
 
+LIMITS = {
+    "ctx": (4096, 131072, CTX),
+    "max_requests": (1, 200, MAX_REQUESTS),
+    "timeout": (30, 7200, SECONDS),
+    "max_tokens": (256, 8192, GENERATE),
+    "threads": (1, 128, 8),
+}
+
+
+def budgets(args):
+    values = {}
+    for key, (low, high, default) in LIMITS.items():
+        value = getattr(args, key, default)
+        ensure(
+            type(value) is int and low <= value <= high,
+            f"--{key.replace('_', '-')} must be {low}..{high}",
+        )
+        values[key] = value
+    ensure(
+        values["ctx"] > values["max_tokens"] + MARGIN + RESULT + 512,
+        "context too small for generation and reserves",
+    )
+    return values
+
+
 def production_options(args):
     devices = getattr(args, "gpus", None)
     ids = [] if devices is None else devices.split(",")
@@ -85,19 +112,35 @@ def production_options(args):
             all(re.fullmatch("0|[1-9][0-9]*", i) for i in ids) and len(set(ids)) == len(ids),
             "--gpus requires distinct comma-separated CUDA indices",
         )
+    endpoint = getattr(args, "endpoint", None)
+    pins = load_pins(getattr(args, "pins", None))
+    if endpoint is not None:
+        address(endpoint)
+        ensure(
+            devices is None and getattr(args, "routes", Path("routes")) == Path("routes"),
+            "--endpoint cannot set --gpus or custom --routes",
+        )
+        ensure(
+            not ({"model_sha256", "driver_sha256"} & pins.keys()),
+            "endpoint cannot attest model or driver file hashes",
+        )
+        ensure(getattr(args, "threads", 8) == 8, "server controls threads in endpoint mode")
     routes = getattr(args, "routes", Path("routes")).resolve()
     ensure(
-        not routes.is_relative_to(args.repo.resolve()),
+        endpoint is not None or not routes.is_relative_to(args.repo.resolve()),
         "use a trusted driver outside the target checkout",
     )
     return dict(
-        routes=str(routes),
+        **budgets(args),
+        routes=None if endpoint else str(routes),
+        endpoint=endpoint,
         devices=devices,
         split=len(ids),
         sandbox_file_ops=bool(
             getattr(args, "sandbox_file_ops", False) or getattr(args, "pins", None)
         ),
-        pins=load_pins(getattr(args, "pins", None)),
+        rebuild_image=getattr(args, "rebuild_image", False),
+        pins=pins,
     )
 
 
@@ -162,6 +205,18 @@ def archive_helpers_stale(archive: Path, archive_sha: str, expected: dict[str, s
     return False
 
 
+def rebuild_image(archive: Path, pin=None):
+    helpers = helper_digests()
+    with TemporaryDirectory(dir=archive.parent) as directory:
+        staged = Path(directory) / archive.name
+        checksum = build(staged)
+        ensure(pin is None or checksum == pin, "pin mismatch: rootfs_sha256")
+        staged.replace(archive)
+        sync_dir(archive.parent)
+    store(archive.with_suffix(".helpers.json"), dict(archive_sha256=checksum, helpers=helpers))
+    return checksum
+
+
 def ensure_archive(archive: Path, *, allow_rebuild: bool) -> str:
     if archive.exists():
         archive_sha = digest(archive)
@@ -187,18 +242,30 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     else:
         ensure(benchmark_image is None, "benchmark image requires strict qualification")
         options = production
-    routes = Path(options["routes"])
+    endpoint = options.get("endpoint")
+    routes = Path(options["routes"] or "routes")
+    ctx = options.get("ctx", CTX)
+    threads = options.get("threads", 8)
     schema = (json.dumps(TOOLS, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
-    actual: Record = dict(schema_sha256=sha(schema), driver_sha256=digest(routes))
+    actual: Record = dict(schema_sha256=sha(schema))
+    if endpoint:
+        actual.update(transport="loopback http", endpoint=endpoint)
+    else:
+        actual["driver_sha256"] = digest(routes)
     pins = options["pins"]
     archive = runner.state / "phase2.tar"
-    actual["rootfs_sha256"] = ensure_archive(
-        archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
-    )
-    identity = file_identity(model)
-    actual["model_sha256"] = cached_model_digest(
-        runner.state, model, identity, force_hash=strict or "model_sha256" in pins
-    )
+    if not strict and options.get("rebuild_image"):
+        actual["rootfs_sha256"] = rebuild_image(archive, pins.get("rootfs_sha256"))
+    else:
+        actual["rootfs_sha256"] = ensure_archive(
+            archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
+        )
+    identity = None
+    if not endpoint:
+        identity = file_identity(model)
+        actual["model_sha256"] = cached_model_digest(
+            runner.state, model, identity, force_hash=strict or "model_sha256" in pins
+        )
     check_pins(actual, {k: v for k, v in pins.items() if k in actual})
     archive_sha = actual["rootfs_sha256"]
     if benchmark_image is not None:
@@ -209,7 +276,7 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     if strict:
         actual.update(qualify(gpu_memory()))
     else:
-        actual.update(production=options)
+        actual.update(production=options, threads=None if endpoint else threads, ctx=ctx)
     return dict(
         **actual,
         model_identity=identity,
@@ -217,24 +284,61 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
         image_id=image,
         system_sha256=sha(SYSTEM.encode()),
         schema_version=VERSION,
-        context=CTX,
+        context=ctx,
         slots=1,
         seed=42,
         temperature=0,
-        cache="fresh process per attempt",
-        max_requests=MAX_REQUESTS,
-        seconds=SECONDS,
-        generate=GENERATE,
+        cache="server managed" if endpoint else "fresh process per attempt",
+        max_requests=options.get("max_requests", MAX_REQUESTS),
+        seconds=options.get("timeout", SECONDS),
+        generate=options.get("max_tokens", GENERATE),
         margin=MARGIN,
         result_reserve=RESULT,
-        model=model.name,
-        flags=flags_for(model, CTX, True, routes=routes, split=options["split"])[1:],
+        model=model.name if model else None,
+        flags=[]
+        if endpoint
+        else flags_for(model, ctx, True, routes=routes, split=options["split"], threads=threads)[
+            1:
+        ],
     )
 
 
 @contextmanager
 def fresh_model(root, tag, model, deadline, profile):
     options = profile.get("production")
+    if options and options.get("endpoint"):
+        ensure(source_hash() == profile["source_revision"], "harness changed during run")
+        driver = HttpDriver(options["endpoint"], deadline=deadline)
+        try:
+            with wall_timer(deadline - time.monotonic()):
+                ensure(driver("health", {}).get("status") == "ok", "server not ready")
+                props = driver("props", {})
+                capacity = props["default_generation_settings"]["n_ctx"]
+                ensure(
+                    type(props["total_slots"]) is int
+                    and props["total_slots"] == 1
+                    and type(capacity) is int
+                    and capacity >= profile["context"],
+                    "wrong slot configuration",
+                )
+                loaded = Path(props["model_path"]).name
+                ensure(loaded and (model is None or model.name == loaded), "wrong loaded model")
+                empty = driver("count", request([user("")], profile["generate"]))["input_tokens"]
+                ensure(
+                    type(empty) is int and 0 < empty < profile["context"], "invalid prompt overhead"
+                )
+                profile.update(
+                    model=loaded,
+                    server_context=capacity,
+                    template_sha256=sha(props["chat_template"].encode()),
+                    build=props.get("build_info"),
+                    empty_tokens=empty,
+                )
+                check_pins(profile, options["pins"])
+            yield driver
+        finally:
+            driver.cancel()
+        return
     routes = Path(options["routes"]) if options else Path("routes")
     ensure(
         source_hash() == profile["source_revision"] and digest(routes) == profile["driver_sha256"],
@@ -243,12 +347,14 @@ def fresh_model(root, tag, model, deadline, profile):
     ensure(file_identity(model) == profile["model_identity"], "model changed during suite")
     if not options:
         before = gpu_memory()
+    ctx = profile["context"] if options else CTX
     with launch(
         root,
         tag,
         model,
-        CTX,
+        ctx,
         True,
+        threads=profile.get("threads", 8) if options else 8,
         routes=routes,
         deadline=deadline,
         split=options["split"] if options else 2,
@@ -258,12 +364,14 @@ def fresh_model(root, tag, model, deadline, profile):
             props = driver("props", {})
             ensure(driver.flags == profile["flags"], "launch flags changed")
             ensure(
-                props["total_slots"] == 1 and props["default_generation_settings"]["n_ctx"] == CTX,
+                props["total_slots"] == 1 and props["default_generation_settings"]["n_ctx"] == ctx,
                 "wrong slot configuration",
             )
             ensure(Path(props["model_path"]).resolve() == model.resolve(), "wrong loaded model")
-            empty = driver("count", request([user("")], GENERATE))["input_tokens"]
-            ensure(type(empty) is int and 0 < empty < CTX, "invalid prompt overhead")
+            empty = driver("count", request([user("")], profile.get("generate", GENERATE)))[
+                "input_tokens"
+            ]
+            ensure(type(empty) is int and 0 < empty < ctx, "invalid prompt overhead")
             observed = dict(
                 template_sha256=sha(props["chat_template"].encode()),
                 build=props.get("build_info"),
@@ -286,7 +394,7 @@ def one(root, tag, runner, model, base, task, config, **options):
     config = dict(config, initial=manifest(base), require_teardown=True)
     out = root / tag
     start = time.monotonic()
-    deadline = start + SECONDS
+    deadline = start + (config.get("seconds", SECONDS) if "production" in config else SECONDS)
     report = report_for(out)
     try:
         with fresh_model(root, tag, model, deadline, config) as driver:

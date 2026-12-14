@@ -12,7 +12,7 @@ from agent_harness.benchmarks.pins import qualify, verify_load
 
 class Architecture(unittest.TestCase):
     def test_production_imports(self):
-        for command in ("run", "recover"):
+        for command in ("run", "recover", "apply", "rebuild-image"):
             code = """
 import sys
 from agent_harness.cli import main
