@@ -29,7 +29,7 @@ const py='<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><pa
 const btn=(a,n,t,cl='')=>'<button data-action="'+a+'" class="'+cl+'">'+icon(n)+t+'</button>'
 const tone=s=>s==='verified'?'good':s==='running'?'purple':s==='stalled'||s==='unverified'?'warn':'bad'
 const status=s=>icon(s==='verified'||s==='running'?s:'warn',tone(s))
-const label=s=>esc(s[0].toUpperCase()+s.slice(1).replaceAll('_',' '))
+const label=s=>{const t=String(s||'');return t?esc(t[0].toUpperCase()+t.slice(1).replaceAll('_',' ')):''}
 const num=x=>Number(x).toLocaleString('en-US')
 const when=t=>new Date(t*1000).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
 let state,run,view='runs',tab='Changes',selected,toastTimer,patches=[],loading=false
@@ -52,8 +52,9 @@ function side(){
  $('#notice').textContent=state.draft?'1':''
  $('#draft').innerHTML=state.draft?anti+' Antigravity draft ready'+btn('draft','task','Review')+btn('dismiss','close','Dismiss','icon'):''
 }
+const kwSet=new Set(['def','if','elif','else','return','fn','let','pub','use','import','from','None','in','for','int','str','float','bool','mut'])
 function syntax(line){
- return line.split(/(#[^\n]*|"[^"]*"|'[^']*'|\b(?:def|if|elif|else|return|fn|let|pub|use|import|from|None|in|for|int|str|float|bool|mut)\b|\b\d+(?:e\d+)?\b|\b\w+(?=\())/g).map((s,i)=>i%2?'<span class="'+(s.startsWith('#')?'comment':/^["']/.test(s)?'str':/^\d/.test(s)?'num':line.includes(s+'(')?'fn':'kw')+'">'+esc(s)+'</span>':esc(s)).join('')
+ return line.split(/(#[^\n]*|"[^"]*"|'[^']*'|\b(?:def|if|elif|else|return|fn|let|pub|use|import|from|None|in|for|int|str|float|bool|mut)\b|\b\d+(?:e\d+)?\b|\b\w+(?=\())/g).map((s,i)=>i%2?'<span class="'+(s.startsWith('#')?'comment':/^["']/.test(s)?'str':/^\d/.test(s)?'num':kwSet.has(s)?'kw':'fn')+'">'+esc(s)+'</span>':esc(s)).join('')
 }
 function diff(){
  patches=run.patch.split(/(?=^diff --git )/m).filter(Boolean)

@@ -70,16 +70,22 @@ def collect(allowed):
     def fail(error):
         raise error
     for root,dirs,files in os.walk(".",onerror=fail,followlinks=False):
-        dirs[:] = [name for name in dirs if name not in SKIP]
-        for name in dirs+files:
-            if name in SKIP:
-                continue
+        kept=[]
+        for name in dirs:
             path=Path(root,name)
             info=path.lstat()
-            if stat.S_ISDIR(info.st_mode):
-                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("link or special file")
+            if name not in SKIP:
+                kept.append(name)
+        dirs[:] = kept
+        for name in files:
+            path=Path(root,name)
+            info=path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
                 raise ValueError("link or special file")
+            if name in SKIP:
+                continue
             size+=info.st_size
             if str(path) not in allowed or size>4*1024**2 or len(tree)>=512:
                 raise ValueError("unapproved or oversized output")

@@ -176,13 +176,15 @@ class Logs:
 class Capture:
     """Decode bounded frames incrementally. Separate streams cannot forge a child exit."""
 
-    def __init__(self, logs, *, expect_start=False):
+    def __init__(self, logs, *, expect_start=False, tail_limit=2048):
         self.started = not expect_start
         self.logs = logs
         self.left = min(logs.remaining, logs.per_call)
+        self.tail_limit = tail_limit
         self.buffer = bytearray()
         self.exit = None
         self.streams = [bytearray(), bytearray()]
+        self.stream_tails = [bytearray(), bytearray()]
         self.totals = [0, 0]
         self.head, self.tail = bytearray(), bytearray()
 
@@ -218,6 +220,10 @@ class Capture:
             keep = min(size, self.left)
             self.streams[kind - 1].extend(data[:keep])
             self.left -= keep
+            if self.tail_limit > 0:
+                stream_tail = self.stream_tails[kind - 1]
+                stream_tail.extend(data[-self.tail_limit :])
+                del stream_tail[: -self.tail_limit]
             self.head.extend(data[: CHARS - len(self.head)])
             self.tail.extend(data)
             del self.tail[:-CHARS]

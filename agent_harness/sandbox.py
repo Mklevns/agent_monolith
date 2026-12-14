@@ -114,6 +114,32 @@ def bounded(
     )
 
 
+def bounded_streams(capture: Capture) -> tuple[bytes, bytes, int]:
+    """Preserve head and tail for truncated verification streams within the total cap."""
+    alloc = [len(stream) for stream in capture.streams]
+    for idx in (0, 1):
+        other = 1 - idx
+        if capture.totals[idx] > alloc[idx] and alloc[idx] == 0:
+            give = min(len(capture.stream_tails[idx]), max(0, alloc[other] - 4096))
+            alloc[other] -= give
+            alloc[idx] += give
+    out: list[bytes] = []
+    for idx in (0, 1):
+        stream, tail, total = capture.streams[idx], capture.stream_tails[idx], capture.totals[idx]
+        keep = alloc[idx]
+        if keep >= total and len(stream) >= total:
+            out.append(bytes(stream[:total]))
+        elif len(stream) > 0 and tail and keep >= len(tail) + 5:
+            head_len = min(len(stream), keep - len(tail) - 5)
+            out.append(bytes(stream[:head_len]) + b"\n...\n" + bytes(tail))
+        elif tail and keep > 0:
+            out.append(bytes(tail[-keep:]))
+        else:
+            out.append(bytes(stream[:keep]))
+    omitted = sum(capture.totals) - len(out[0]) - len(out[1])
+    return out[0], out[1], omitted
+
+
 def checked(response: Record) -> str:
     if response["timeout"] or response["code"] or response["omitted"]:
         raise RuntimeError(
@@ -380,14 +406,14 @@ class Runner:
                 checked(outer)
                 if capture.exit is None or capture.buffer:
                     raise RuntimeError("missing verification exit frame")
-            stdout, stderr = capture.streams
+            stdout, stderr, omitted = bounded_streams(capture)
             response = dict(
                 code=capture.exit,
                 timeout=outer["timeout"],
                 seconds=outer["seconds"],
                 stdout=stdout.decode(errors="replace"),
                 stderr=stderr.decode(errors="replace"),
-                omitted=sum(capture.totals) - len(stdout) - len(stderr),
+                omitted=omitted,
             )
             if response["timeout"]:
                 return response, tree

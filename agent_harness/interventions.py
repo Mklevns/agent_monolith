@@ -72,6 +72,8 @@ class NotesSession(Session):
     def execute(self, tool, args):
         if tool == "bash" or args.get("path") != NOTE:
             return super().execute(tool, args)
+        if self.deadline is not None and int(self.deadline - self.clock()) < 1:
+            raise Reject("budget_exhausted", "No command time remains.")
         workspace: Tree = {} if self.note is None else {NOTE: [False, self.note]}
         changed, row = expected_tree(workspace, tool, args)
         if tool == "read_file":
@@ -148,7 +150,7 @@ def rebuild(messages, count, target):
     for i in old:
         text = buf[i]["content"]
         stub = "[old result " + sha(text.encode())[:12] + "]"
-        if len(text) > len(stub):
+        if len(text) > max(128, len(stub)):
             stubs[i] = dict(buf[i], content=stub)
 
     # Search the ordered reductions: stub oldest first, then drop whole pairs.

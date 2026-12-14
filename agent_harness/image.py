@@ -3,11 +3,13 @@
 import io
 import os
 import re
+import secrets
 import subprocess
 import tarfile
 from pathlib import Path
 
 from .common import digest
+from .journal import sync_dir
 
 
 def build(target):
@@ -101,53 +103,62 @@ def build(target):
             raise ValueError(deps)
         for dep in re.findall(r"(/[^\s]+) \(0x", deps):
             add(dep)
-    with tarfile.open(target, "w") as tar:
+    dest = Path(target)
+    tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with tarfile.open(tmp, "w") as tar:
 
-        def entry(name, kind, mode, body=b"", link=""):
-            t = tarfile.TarInfo(name)
-            t.type, t.mode, t.linkname, t.size = kind, mode, link, len(body)
-            tar.addfile(t, io.BytesIO(body))
+            def entry(name, kind, mode, body=b"", link=""):
+                t = tarfile.TarInfo(name)
+                t.type, t.mode, t.linkname, t.size = kind, mode, link, len(body)
+                tar.addfile(t, io.BytesIO(body))
 
-        for name in [
-            "tmp",
-            "work",
-            "run",
-            "etc",
-            "opt",
-            "usr/bin",
-            "usr/lib64",
-            "usr/lib",
-            "home",
-            "proc",
-            "sys",
-            "dev",
-        ]:
-            entry(name, tarfile.DIRTYPE, 0o755)
-        for name in ["bin", "lib64", "lib"]:
-            entry(name, tarfile.SYMTYPE, 0o777, link="usr/" + name)
-        entry(
-            "etc/passwd",
-            tarfile.REGTYPE,
-            0o644,
-            b"root:x:0:0::/:/bin/sh\nagent:x:10001:10001::/tmp:/bin/bash\n",
-        )
-        entry("etc/group", tarfile.REGTYPE, 0o644, b"root:x:0:\nagent:x:10001:\n")
-        entry(
-            "opt/inside.py",
-            tarfile.REGTYPE,
-            0o444,
-            Path(__file__).with_name("inside.py").read_bytes(),
-        )
-        entry(
-            "opt/tool_helper.py",
-            tarfile.REGTYPE,
-            0o444,
-            Path(__file__).with_name("tool_helper.py").read_bytes(),
-        )
-        for name, src in sorted(sources.items()):
-            t = tarfile.TarInfo(name)
-            t.mode = 0o755 if os.access(src, os.X_OK) else 0o644
-            t.size = src.stat().st_size
-            with src.open("rb") as f:
-                tar.addfile(t, f)
-    return digest(Path(target))
+            for name in [
+                "tmp",
+                "work",
+                "run",
+                "etc",
+                "opt",
+                "usr/bin",
+                "usr/lib64",
+                "usr/lib",
+                "home",
+                "proc",
+                "sys",
+                "dev",
+            ]:
+                entry(name, tarfile.DIRTYPE, 0o755)
+            for name in ["bin", "lib64", "lib"]:
+                entry(name, tarfile.SYMTYPE, 0o777, link="usr/" + name)
+            entry(
+                "etc/passwd",
+                tarfile.REGTYPE,
+                0o644,
+                b"root:x:0:0::/:/bin/sh\nagent:x:10001:10001::/tmp:/bin/bash\n",
+            )
+            entry("etc/group", tarfile.REGTYPE, 0o644, b"root:x:0:\nagent:x:10001:\n")
+            entry(
+                "opt/inside.py",
+                tarfile.REGTYPE,
+                0o444,
+                Path(__file__).with_name("inside.py").read_bytes(),
+            )
+            entry(
+                "opt/tool_helper.py",
+                tarfile.REGTYPE,
+                0o444,
+                Path(__file__).with_name("tool_helper.py").read_bytes(),
+            )
+            for name, src in sorted(sources.items()):
+                t = tarfile.TarInfo(name)
+                t.mode = 0o755 if os.access(src, os.X_OK) else 0o644
+                t.size = src.stat().st_size
+                with src.open("rb") as f:
+                    tar.addfile(t, f)
+        with tmp.open("rb") as built:
+            os.fsync(built.fileno())
+        os.replace(tmp, dest)
+        sync_dir(dest.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return digest(dest)

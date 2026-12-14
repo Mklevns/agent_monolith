@@ -2,6 +2,7 @@
 
 import json
 import re
+import tarfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -100,6 +101,51 @@ def file_identity(path):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
+def helper_digests() -> dict[str, str]:
+    package = Path(__file__).resolve().parent
+    return {name: digest(package / name) for name in ("inside.py", "tool_helper.py")}
+
+
+def archive_helpers_stale(archive: Path, archive_sha: str, expected: dict[str, str]) -> bool:
+    marker = archive.with_suffix(".helpers.json")
+    if marker.is_file():
+        try:
+            recorded = decode(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            recorded = None
+        if isinstance(recorded, dict) and recorded.get("archive_sha256") == archive_sha:
+            return recorded.get("helpers") != expected
+    if not tarfile.is_tarfile(archive):
+        return False
+    try:
+        with tarfile.open(archive, "r") as tar:
+            observed = {}
+            for name in expected:
+                member = tar.extractfile("opt/" + name)
+                if member is None:
+                    return True
+                observed[name] = sha(member.read())
+    except (OSError, KeyError, tarfile.TarError):
+        return True
+    if observed != expected:
+        return True
+    store(marker, dict(archive_sha256=archive_sha, helpers=expected))
+    return False
+
+
+def ensure_archive(archive: Path, *, allow_rebuild: bool) -> str:
+    expected = helper_digests()
+    if not archive.exists():
+        archive_sha = build(archive)
+        store(archive.with_suffix(".helpers.json"), dict(archive_sha256=archive_sha, helpers=expected))
+        return archive_sha
+    archive_sha = digest(archive)
+    if allow_rebuild and archive_helpers_stale(archive, archive_sha, expected):
+        archive_sha = build(archive)
+        store(archive.with_suffix(".helpers.json"), dict(archive_sha256=archive_sha, helpers=expected))
+    return archive_sha
+
+
 def preflight(runner, model, *, benchmark_image=None, production=None):
     options: Record
     strict = production is None
@@ -113,14 +159,14 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     routes = Path(options["routes"])
     schema = (json.dumps(TOOLS, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
     actual: Record = dict(schema_sha256=sha(schema), driver_sha256=digest(routes))
+    pins = options["pins"]
     archive = runner.state / "phase2.tar"
-    if not archive.exists():
-        build(archive)
-    actual["rootfs_sha256"] = digest(archive)
+    actual["rootfs_sha256"] = ensure_archive(
+        archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
+    )
     identity = file_identity(model)
     actual["model_sha256"] = digest(model)
     ensure(identity == file_identity(model), "model changed during hashing")
-    pins = options["pins"]
     check_pins(actual, {k: v for k, v in pins.items() if k in actual})
     if benchmark_image is not None:
         archive, expected = benchmark_image

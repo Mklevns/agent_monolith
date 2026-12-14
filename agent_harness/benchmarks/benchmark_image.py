@@ -43,14 +43,25 @@ def build():
         add("usr/bin/cargo", cargo.read_bytes(), 0o755)
         for dep in sorted(set(re.findall(r"(/[^\s]+) \(0x", deps))):
             name = dep.lstrip("/")
-            if name.startswith("lib64/"):
+            if name.startswith(("lib/", "lib64/")):
                 name = "usr/" + name
             if name not in names:
                 add(name, Path(dep).read_bytes(), 0o755)
-        version = subprocess.check_output(
-            ["/usr/bin/python3", "-I", "-c", "import sys;print('%d.%d'%sys.version_info[:2])"],
-            text=True,
-        ).strip()
+        site_packages = (
+            subprocess.check_output(
+                [
+                    "/usr/bin/python3",
+                    "-I",
+                    "-c",
+                    "import sysconfig; print(sysconfig.get_path('purelib'))",
+                ],
+                text=True,
+            )
+            .strip()
+            .lstrip("/")
+        )
+        if site_packages.startswith(("lib/", "lib64/")):
+            site_packages = "usr/" + site_packages
         for line in Path("benchmarks/v1/wheels.sha256").read_text().splitlines():
             expected, wheel = line.split()
             data = (ROOT / "m4-wheels" / wheel).read_bytes()
@@ -58,6 +69,6 @@ def build():
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 for path in sorted(z.namelist()):
                     if not path.endswith("/"):
-                        add(f"usr/lib/python{version}/site-packages/" + path, z.read(path))
+                        add(site_packages + "/" + path, z.read(path))
     os.replace(tmp, IMAGE)
     return digest(IMAGE)

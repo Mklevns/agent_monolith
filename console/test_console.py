@@ -40,11 +40,33 @@ class ConsoleTests(unittest.TestCase):
         self.assertNotIn("hidden", str(answer))
 
     def test_files_and_repo(self):
-        for name in ["/etc/passwd","../src","a/../b",".git/config",".env","./foo","a//b"]:
+        for name in [
+            "/etc/passwd", "../src", "a/../b", ".git/config", ".env", "./foo", "a//b",
+            "target/out.py", "secret.pem", "debug.log", ".gitattributes", ".agent_notes.md",
+        ]:
             with self.assertRaises(ValueError):
                 server.validate_files([name])
         with self.assertRaises(ValueError):
             server.start(dict(repo="/arbitrary"))
+        with patch.dict(server.cfg["repos"], {"demo": str(self.path)}):
+            with self.assertRaisesRegex(ValueError, "existing tracked input"):
+                server.start(dict(repo="demo", task="create only", check="", files=[], readonly=[], create=["new.py"]))
+
+    def test_empty_title_numeric_sort_and_missing_state_dir(self):
+        self.assertEqual(server.title_for(""), "Untitled run")
+        self.assertEqual(server.title_for("   \n  "), "Untitled run")
+        nested = self.path / "fresh" / "state"
+        with patch.object(server, "STATE", nested), patch.object(bridge, "STATE", nested):
+            bridge.respond(dict(method="initialize", params=dict(clientInfo=dict(name="test"))))
+            self.assertTrue((nested / "bridge.json").is_file())
+            reply = bridge.respond(dict(method="tools/call", params=dict(name="monolith_draft", arguments=dict(task="Fix bug"))))
+            self.assertNotIn("isError", reply)
+            again = bridge.respond(dict(method="tools/call", params=dict(name="monolith_draft", arguments=dict(task="Second"))))
+            self.assertTrue(again["isError"])
+            server.save(nested / "run-9.json", dict(status="failed_checks", task="old", path="p9"))
+            server.save(nested / "run-10.json", dict(status="verified", task="new", path="p10"))
+            status = bridge.respond(dict(method="tools/call", params=dict(name="monolith_status")))
+            self.assertIn("verified", status["content"][0]["text"])
 
     def test_patch_digest(self):
         f=self.path/'changes.patch'
@@ -60,16 +82,17 @@ class ConsoleTests(unittest.TestCase):
         with server.ThreadingHTTPServer(("127.0.0.1",0),server.Handler) as site:
             origin="http://127.0.0.1:"+str(site.server_port)
             with patch.object(server,"ORIGIN",origin),patch.object(server,"gpu",return_value=[]):
+                opener=http.build_opener(http.ProxyHandler({}))
                 thread=Thread(target=site.serve_forever,daemon=True)
                 thread.start()
                 try:
-                    with http.urlopen(origin+"/api/state") as res:
+                    with opener.open(origin+"/api/state") as res:
                         token=json.load(res)["csrf"]
                     for req in (http.Request(origin+"/api/state",headers={"Host":"elsewhere"}),
                                 http.Request(origin+"/api/start",data=b'{}'),
                                 http.Request(origin+"/api/start",data=b'{}',headers={"Origin":"https://elsewhere","X-Monolith":token})):
                         with self.assertRaises(http.HTTPError) as err:
-                            http.urlopen(req)
+                            opener.open(req)
                         self.assertEqual(err.exception.code,403)
                         err.exception.close()
                 finally:

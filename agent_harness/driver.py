@@ -50,6 +50,8 @@ class Driver:
                     data = data[os.write(self.proc.stdin.fileno(), data) :]
                 except BlockingIOError:
                     continue
+                except BrokenPipeError:
+                    raise RuntimeError("driver stopped, see " + self.name + ".log") from None
             sel.unregister(self.proc.stdin)
             sel.register(self.proc.stdout, selectors.EVENT_READ)
             start = 0
@@ -108,7 +110,10 @@ def terminate(proc):
         proc.wait(timeout=0.2)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=1)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 @contextmanager
