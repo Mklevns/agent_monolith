@@ -12,7 +12,7 @@ from . import interventions as exp
 from .codemode import CodeSession
 from .common import Clock, Record, Tree, encoded, sha
 from .journal import Journal, patch_info, store
-from .output import token_counter, wire
+from .output import LARGE_TOKENS, Budget, token_counter, wire
 from .prompt import CODE_SYSTEM, SYSTEM, request, scripted, user
 from .sandbox import Runner
 from .schema import CODE_SPECS, CODE_TOOLS, SPECS, TOOLS, Reject, decode, parse
@@ -300,6 +300,9 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             )
         if input_tokens > limit:
             raise Stop("context_limit", "insufficient room for the next exchange")
+        # Give the next result the large limit while two more of that size would still fit.
+        if isinstance(session.counter, Budget):
+            session.counter.allow(limit - input_tokens >= 2 * LARGE_TOKENS)
         check_time()
         report["requests"] += 1
         number = report["requests"]
@@ -457,7 +460,7 @@ def attempt(
         config["allowed"],
         deadline=deadline,
         clock=clock,
-        counter=token_counter(model),
+        counter=Budget(token_counter(model)),
         **(dict(special=special) if special else {}),
         editable=config["editable"],
         sandbox_file_ops=config.get("production", {}).get("sandbox_file_ops", True),

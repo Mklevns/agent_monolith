@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Collection
 
 from .common import Clock, Record, Tree
-from .output import Capture, Logs, clip, fits, page, result, wire
+from .output import Capture, Logs, clip, fits, limits, page, result, wire
 from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace
 from .schema import SPECS, Reject, decode, parse
 from .snapshot import MAX_FILES, path_ok, validate
@@ -329,7 +329,7 @@ class Session:
                 return clip(
                     dict(row, workspace_changed=expected != self._tree), self.counter
                 ), expected
-        capture = Capture(self.logs, tail_limit=0) if shell else None
+        capture = Capture(self.logs, tail_limit=0, chars=limits(self.counter)[0]) if shell else None
         execution, after = invoke(
             self.runner,
             self._tree,

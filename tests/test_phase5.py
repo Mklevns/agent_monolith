@@ -13,7 +13,7 @@ from agent_harness.benchmarks import benchmark as b
 from agent_harness.benchmarks import phase5 as p
 from agent_harness.benchmarks.phase2 import choice
 from agent_harness.benchmarks.replay5 import DIAG, OLD, historical, matches_archive
-from agent_harness.output import fits, result
+from agent_harness.output import LARGE_CHARS, LARGE_TOKENS, Budget, fits, result
 
 
 class Gates(unittest.TestCase):
@@ -164,7 +164,8 @@ class Gates(unittest.TestCase):
         self.assertEqual(self.runner.run.call_count, 1)
         self.assertEqual(r["changed_paths"], [NAME])
         payload = json.loads(self.model.requests[3]["messages"][-1]["content"])
-        self.assertTrue(fits(payload, len))
+        # Early in a run the result may use the large limit.
+        self.assertTrue(fits(payload, Budget(len, LARGE_CHARS, LARGE_TOKENS)))
         self.assertEqual((payload["status"], payload["public_check"]["status"]), ("ok", "fail"))
         x.public_check(self.runner, {}, "unapproved", 100, lambda: 0, 1, None, result(), len)
         self.assertEqual(self.runner.run.call_count, 1)
