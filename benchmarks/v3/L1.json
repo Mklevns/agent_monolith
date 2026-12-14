@@ -1,0 +1,38 @@
+{
+ "base": {
+  "cfg/base.cfg": "seconds = 45\ninterval = 15\n",
+  "cfg/gateway.cfg": "upstream_timeout = @profile.prod_timeout\nretries = 3\nupstream_retries = @legacy.retries\n",
+  "cfg/legacy.cfg": "retries = 7\ntimeout = 30000\n",
+  "cfg/limits.cfg": "hard_timeout = @net.socket_timeout\n",
+  "cfg/metrics.cfg": "interval = @base.interval\n",
+  "cfg/net.cfg": "socket_timeout = @base.seconds\nsocket_retries = @gateway.retries\n",
+  "cfg/pool.cfg": "pool_timeout = @tuning.read_timeout_ms\n",
+  "cfg/profile.cfg": "prod_timeout = @region.west_timeout\ndev_timeout = @legacy.timeout\n",
+  "cfg/region.cfg": "west_timeout = @pool.pool_timeout\n",
+  "cfg/service.cfg": "timeout = @gateway.upstream_timeout\nretries = @gateway.retries\nwrite_timeout = @tuning.write_timeout\n",
+  "cfg/tuning.cfg": "read_timeout = @limits.hard_timeout\nread_timeout_ms = 30000  # legacy, milliseconds\nwrite_timeout = @net.socket_timeout\n",
+  "resolve.py": "import sys\nfrom pathlib import Path\n\n\ndef load(name):\n    rows = {}\n    for line in (Path(\"cfg\") / (name + \".cfg\")).read_text().splitlines():\n        line = line.split(\"#\", 1)[0].strip()\n        if line:\n            key, _, value = line.partition(\"=\")\n            rows[key.strip()] = value.strip()\n    return rows\n\n\ndef resolve(ref, depth=0):\n    if depth > 20:\n        raise RecursionError(ref)\n    name, _, key = ref.partition(\".\")\n    value = load(name)[key]\n    if value.startswith(\"@\"):\n        return resolve(value[1:], depth + 1)\n    return value\n\n\nif __name__ == \"__main__\":\n    print(resolve(sys.argv[1]))\n",
+  "test_public.py": "from resolve import resolve\n\nassert resolve('service.timeout') == '45', resolve('service.timeout')\nprint('ok')\n"
+ },
+ "command": "python3 -B oracle.py",
+ "expected": "service.timeout 45\nregion.west_timeout 45\npool.pool_timeout 45\nservice.write_timeout 45\nservice.retries 3\nprofile.dev_timeout 30000\nmetrics.interval 15\n",
+ "fail": "wrong_output",
+ "fix": {
+  "cfg/base.cfg": "seconds = 45\ninterval = 15\n",
+  "cfg/gateway.cfg": "upstream_timeout = @profile.prod_timeout\nretries = 3\nupstream_retries = @legacy.retries\n",
+  "cfg/legacy.cfg": "retries = 7\ntimeout = 30000\n",
+  "cfg/limits.cfg": "hard_timeout = @net.socket_timeout\n",
+  "cfg/metrics.cfg": "interval = @base.interval\n",
+  "cfg/net.cfg": "socket_timeout = @base.seconds\nsocket_retries = @gateway.retries\n",
+  "cfg/pool.cfg": "pool_timeout = @tuning.read_timeout\n",
+  "cfg/profile.cfg": "prod_timeout = @region.west_timeout\ndev_timeout = @legacy.timeout\n",
+  "cfg/region.cfg": "west_timeout = @pool.pool_timeout\n",
+  "cfg/service.cfg": "timeout = @gateway.upstream_timeout\nretries = @gateway.retries\nwrite_timeout = @tuning.write_timeout\n",
+  "cfg/tuning.cfg": "read_timeout = @limits.hard_timeout\nread_timeout_ms = 30000  # legacy, milliseconds\nwrite_timeout = @net.socket_timeout\n"
+ },
+ "hidden": {
+  "oracle.py": "from resolve import resolve\n\nfor ref in ['service.timeout', 'region.west_timeout', 'pool.pool_timeout', 'service.write_timeout', 'service.retries', 'profile.dev_timeout', 'metrics.interval']:\n    print(ref, resolve(ref))\n"
+ },
+ "public": "python3 -B test_public.py",
+ "task": "python3 -B resolve.py service.timeout should print 45 (seconds) but prints 30000. One reference in the chain under cfg/ points at the wrong key. Fix that reference only. Do not change resolve.py. Reproduce with python3 -B test_public.py."
+}

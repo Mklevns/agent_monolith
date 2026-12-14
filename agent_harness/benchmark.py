@@ -16,6 +16,9 @@ DIR=Path("benchmarks/v1")
 DEV=tuple(f"{lang}{i}" for i in range(1,5) for lang in "PR")
 ALL=DEV+("P5","R5")
 SCHEDULE=[f"{key}-{i}" for i in (1,2,3) for key in DEV]
+# Code-mode evaluation fixtures (benchmarks/v3/generate.py). L2 and A2 are holdouts.
+V3=("S1","S2","L1","A1","L2","A2")
+V3_SEALED=("L2","A2")
 
 
 def tree(files):
@@ -23,6 +26,8 @@ def tree(files):
 
 
 def case(key):
+    if key in V3:
+        return json.loads((Path("benchmarks/v3")/(key+".json")).read_text())
     ensure(key in ALL,"unknown fixture")
     folder=Path("benchmarks/v2") if VERSION.get()==2 and key in ("P2","R3","R4") else DIR
     return json.loads((folder/(key+".json")).read_text())
