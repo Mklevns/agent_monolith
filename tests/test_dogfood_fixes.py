@@ -148,8 +148,9 @@ class MismatchHints(unittest.TestCase):
         self.assertNotIn("spaces, tabs", content)
 
     def test_escaped_newlines_and_quotes_with_blank_drift(self):
-        text = 'def f():\n    x = "a"\n    \n    return x\n'
-        content = self.miss(text, 'def f():\\n    x = \\"a\\"\\n\\n    return x')
+        one = 'def f():\n    x = "a"\n    \n    return x\n'
+        # Two copies make the repair ambiguous, so the model gets the hint instead.
+        content = self.miss(one + one, 'def f():\\n    x = \\"a\\"\\n\\n    return x')
         self.assertIn("escaped like a string literal", content)
         self.assertIn("It also differs in spaces", content)
 
@@ -202,6 +203,27 @@ class Repairs(unittest.TestCase):
         self.assertEqual(row["status"], "ok", row)
         self.assertNotIn("harness", row["content"])
         self.assertEqual(after, 's = "a\\tb"\n')
+
+    def test_escaped_text_with_trailing_blank_drift_is_repaired(self):
+        text = 'def f():\n    x = "a"   \n    \n    return x\n'
+        old = 'x = \\"a\\"\\n\\n    return x'
+        row, after = self.edit(text, old, 'x = \\"b\\"\\n\\n    return x')
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("trailing spaces", row["content"])
+        self.assertEqual(after, 'def f():\n    x = "b"\n\n    return x\n')
+
+    def test_ambiguous_blank_span_is_refused(self):
+        text = "a = 1  \nb = 2\na = 1\nb = 2 \n"
+        row, after = self.edit(text, "a = 1\nb = 2\n", "c = 3\n")
+        self.assertEqual(row["error_code"], "no_match")
+        self.assertEqual(after, text)
+
+    def test_single_line_blank_drift_is_not_repaired(self):
+        text = "a = 1  \n"
+        row, _ = self.edit(text, "a = 1 ", "a = 2")
+        self.assertEqual(row["status"], "ok", row)  # exact substring, untouched
+        row, after = self.edit("a  = 1\n", "a = 1", "a = 2")
+        self.assertEqual(row["error_code"], "no_match")
 
     def test_repair_on_crlf_file(self):
         text = "a = 1\r\nb = 2\r\n"

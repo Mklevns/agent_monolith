@@ -246,11 +246,42 @@ _REPAIRS = (
 )
 
 
-def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
-    """Repair an edit whose old text misses only because it was escaped or line-numbered.
+def _blank_tolerant_span(text: str, old: str) -> str | None:
+    """Return the file's exact text for old when they differ only in trailing blanks.
 
-    The repair applies only when the repaired old text occurs exactly once, and the same
-    transformation is applied to the new text. Edits that already match are untouched.
+    old must span at least two lines and line up with exactly one run of file lines: the
+    first line may be the tail of a file line and the last its head, ignoring trailing
+    spaces and tabs.
+    """
+    want = [line.rstrip(" \t") for line in old.split("\n")]
+    if len(want) < 2 or not want[0]:
+        return None
+    lines = text.split("\n")
+    starts, pos = [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    found = []
+    for i in range(len(lines) - len(want) + 1):
+        have = [line.rstrip(" \t") for line in lines[i : i + len(want)]]
+        if have[0].endswith(want[0]) and have[-1].startswith(want[-1]) and have[1:-1] == want[1:-1]:
+            found.append(i)
+            if len(found) > 1:
+                return None
+    if not found:
+        return None
+    i = found[0]
+    begin = starts[i] + len(lines[i].rstrip(" \t")) - len(want[0])
+    end = starts[i + len(want) - 1] + len(want[-1])
+    return text[begin:end]
+
+
+def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
+    """Repair an edit whose old text misses only because of escaping, line numbers or blanks.
+
+    The repair applies only when the repaired old text occurs exactly once. Escaping and
+    line-number fixes are applied to the new text too. Edits that already match are
+    untouched.
     """
     if tool != "edit_file" or args["path"] not in tree:
         return args, ""
@@ -260,16 +291,26 @@ def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
     old = args["old"]
     if old in text:
         return args, ""
-    for fix, label in _REPAIRS:
+    tried = [(lambda v: v, "")]
+    tried += [(fix, label) for fix, label in _REPAIRS]
+    for fix, label in tried:
         repaired = fix(old)
-        if repaired != old and repaired.strip() and text.count(repaired) == 1:
-            note = (
-                f"Your old text did not match, so the harness {label} in both old and new"
-                " before applying the edit. Next time pass text exactly as read_file shows"
-                " it, without escaping or line numbers. "
-            )
-            return {**args, "old": repaired, "new": fix(args["new"])}, note
+        if label and repaired != old and repaired.strip() and text.count(repaired) == 1:
+            return {**args, "old": repaired, "new": fix(args["new"])}, _repair_note(label)
+    for fix, label in tried:
+        exact = _blank_tolerant_span(text, fix(old))
+        if exact is not None and text.count(exact) == 1:
+            label = (label + " and " if label else "") + "matched trailing spaces to the file"
+            return {**args, "old": exact, "new": fix(args["new"])}, _repair_note(label)
     return args, ""
+
+
+def _repair_note(label: str) -> str:
+    return (
+        f"Your old text did not match, so the harness {label} before applying the edit."
+        " Next time pass text exactly as read_file shows it, without escaping or line"
+        " numbers. "
+    )
 
 
 def clip_line(line: str, limit: int = 120) -> str:
