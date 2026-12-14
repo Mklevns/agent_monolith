@@ -73,6 +73,7 @@ def execute(args: argparse.Namespace, root: Path) -> Record:
             editable=editable,
             check=args.check,
             share_check=getattr(args, "share_check", False),
+            **({"no_thinking": True} if getattr(args, "no_thinking", False) else {}),
             commit=rev,
         )
         return one(
@@ -180,6 +181,12 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
                 }[flag],
             )
         parser.add_argument("--check", help="operator-selected shell check in a fresh sandbox")
+        parser.add_argument(
+            "--no-thinking",
+            action="store_true",
+            help="ask the chat template to skip reasoning (enable_thinking=false) and drop any "
+            "reasoning_content from replies; for thinking models such as Nemotron",
+        )
 
 
 def cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

@@ -1,5 +1,6 @@
 """Dogfood v1.1 fixes: CRLF edits and denied-path handling."""
 
+import copy
 import json
 import unittest
 
@@ -9,6 +10,7 @@ from test_phase3 import BASE, CFG, DONE, call, edit
 
 from agent_harness import agent
 from agent_harness.benchmarks.phase2 import choice
+from agent_harness.prompt import drop_reasoning, request, user
 from agent_harness.schema import Reject, nearest
 from agent_harness.tools import Session, match_line_endings
 
@@ -116,10 +118,6 @@ class DeniedAttempt(unittest.TestCase):
         self.assertIn("Approved paths:", hint)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MismatchHints(unittest.TestCase):
     def miss(self, text, old):
         s = Session(FixtureRunner(), {"m.py": [False, text]}, {"m.py"})
@@ -146,3 +144,44 @@ class MismatchHints(unittest.TestCase):
         content = self.miss("def f():\n    return 1\n", "def g():")
         self.assertNotIn("backslashes", content)
         self.assertNotIn("spaces, tabs", content)
+
+
+class NoThinking(unittest.TestCase):
+    setUp = test_phase3.Gates.setUp
+    play = test_phase3.Gates.play
+
+    def test_default_request_is_unchanged(self):
+        body = request([user("x")], 5)
+        self.assertNotIn("chat_template_kwargs", body)
+        r = self.play([call(1), edit(2), DONE])
+        self.assertEqual(r["status"], "verified", r)
+        self.assertTrue(all("chat_template_kwargs" not in b for b in self.model.requests))
+
+    def test_reasoning_is_dropped_and_template_asked_to_skip_it(self):
+        def thinking(item):
+            item = copy.deepcopy(item)
+            item["message"]["reasoning_content"] = "Let me look at the file."
+            return item
+
+        items = [thinking(call(1)), thinking(edit(2)), thinking(DONE)]
+        r = self.play(items, dict(CFG, no_thinking=True))
+        self.assertEqual(r["status"], "verified", r)
+        for body in self.model.requests:
+            self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+            for m in body["messages"]:
+                self.assertNotIn("reasoning_content", m)
+        dropped = [e for e in self.events if e["kind"] == "reasoning_dropped"]
+        self.assertEqual(len(dropped), 3)
+        self.assertEqual(dropped[0]["chars"], len("Let me look at the file."))
+
+    def test_reasoning_still_rejected_without_option(self):
+        item = copy.deepcopy(call(1))
+        item["message"]["reasoning_content"] = "hmm"
+        r = self.play([item, item, item, call(4), edit(5), DONE])
+        self.assertEqual(r["status"], "stalled", r)
+        self.assertIn("invalid_envelope", json.dumps(self.events))
+        self.assertIsNone(drop_reasoning({"choices": []}))
+
+
+if __name__ == "__main__":
+    unittest.main()

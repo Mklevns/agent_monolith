@@ -13,7 +13,7 @@ from .codemode import CodeSession
 from .common import Clock, Record, Tree, encoded, sha
 from .journal import Journal, patch_info, store
 from .output import LARGE_TOKENS, Budget, token_counter, wire
-from .prompt import CODE_SYSTEM, SYSTEM, request, scripted, user
+from .prompt import CODE_SYSTEM, SYSTEM, drop_reasoning, request, scripted, user
 from .sandbox import Runner
 from .schema import CODE_SPECS, CODE_TOOLS, SPECS, TOOLS, Reject, decode, parse
 from .tools import Session
@@ -244,6 +244,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
     config = config or {}
     flag = config.get("feature")
     code = flag == "code_mode"
+    no_thinking = bool(config.get("no_thinking"))
 
     def build(messages, limit):
         return request(
@@ -251,6 +252,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             limit,
             tools=CODE_TOOLS if code else TOOLS,
             system=CODE_SYSTEM if code else SYSTEM,
+            template_kwargs={"enable_thinking": False} if no_thinking else None,
         )
 
     messages = [user(exp.prompt(task, config))]
@@ -328,6 +330,11 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
                 raise Reject("invalid_json", "Expected one response object.")
             if "error" in response:
                 raise Stop("infrastructure_error", "model endpoint error")
+            if no_thinking:
+                # Thinking models may still return a reasoning field; it never reaches history.
+                dropped = drop_reasoning(response)
+                if dropped is not None:
+                    journal.event("reasoning_dropped", request=number, chars=dropped)
             account(report, response, input_tokens, generate)
             if journal.measuring:
                 ts = response.get("timings") or {}

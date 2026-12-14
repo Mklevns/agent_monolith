@@ -80,6 +80,7 @@ Production `run` works from a trusted writable directory outside the target chec
 | `--gpus 0` or `--gpus 0,1` | Set CUDA visibility for the driver. Multiple selected devices get an equal layer split. Omit to inherit visibility and use driver defaults. |
 | `--sandbox-file-ops` | Run edits and writes in Podman. Unpinned runs apply validated edits in memory by default. Pinned runs and benchmarks keep sandboxed writes. Shell commands and verification always use fresh containers. |
 | `--pins PATH` | Require an exact match for each supplied field in a nonempty JSON object. Omit to record observed values without enforcing benchmark pins. |
+| `--no-thinking` | For thinking models such as Nemotron. Sends `enable_thinking=false` to the chat template and drops any `reasoning_content` from replies, logging its length as `reasoning_dropped`. Off by default; default requests are unchanged. |
 
 The private state directory caches up to 32 model hashes by resolved path and file metadata and 16 local image IDs by archive digest. Supply a model SHA-256 pin to force a full read and comparison on every run. Strict benchmarks always rehash the model.
 

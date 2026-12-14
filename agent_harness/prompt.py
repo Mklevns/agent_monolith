@@ -33,8 +33,8 @@ CODE_SYSTEM = (
 )
 
 
-def request(messages, limit=1, *, tools=TOOLS, system=SYSTEM):
-    return dict(
+def request(messages, limit=1, *, tools=TOOLS, system=SYSTEM, template_kwargs=None):
+    body = dict(
         messages=[dict(role="system", content=system), *messages],
         tools=tools,
         parallel_tool_calls=False,
@@ -43,6 +43,22 @@ def request(messages, limit=1, *, tools=TOOLS, system=SYSTEM):
         max_tokens=limit,
         cache_prompt=True,
     )
+    # Only opt-in runs send template arguments, so pinned requests stay byte-identical.
+    if template_kwargs:
+        body["chat_template_kwargs"] = dict(template_kwargs)
+    return body
+
+
+def drop_reasoning(response):
+    """Remove a reasoning_content field from the single choice; return its length or None."""
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return None
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict) or "reasoning_content" not in msg:
+        return None
+    text = msg.pop("reasoning_content")
+    return len(text) if isinstance(text, str) else 0
 
 
 def scripted(i):
