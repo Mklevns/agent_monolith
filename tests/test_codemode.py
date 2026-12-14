@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_phase2 import FixtureRunner  # noqa: E402
 
-from agent_harness.agent import classify
+from agent_harness.agent import Breaker, Stop, classify
 from agent_harness.benchmarks.phase2 import choice
 from agent_harness.codemode import MAX_CALLS, CodeSession
 from agent_harness.journal import Journal, recover
@@ -202,6 +203,75 @@ class Bridge(unittest.TestCase):
         self.assertEqual(row["status"], "runner_error")
         self.assertTrue(self.s.closed)
         self.assertIn("podman gone", self.s.failure)
+
+    def test_multi_edit_script_recovery_confirms_intermediate_checkpoints(self):
+        script = (
+            "tools.edit_file(path='a.py', old='x = 1', new='x = 2')\n"
+            "tools.edit_file(path='b.py', old='y = 2', new='y = 9')\n"
+            "result = 'done'"
+        )
+        self.journal.intent("m2-1", "run_script", {"script": script}, 1)
+        row = self.run_script(script)
+        self.assertEqual(row["status"], "ok")
+        self.journal.outcome(self.s.tree, row, tool_us=10)
+        saved = recover(self.root, write_patch=False)
+        self.assertEqual(saved["unconfirmed_checkpoints"], [])
+        self.assertEqual(saved["changed_paths"], ["a.py", "b.py"])
+
+    def test_mid_script_crash_keeps_intermediate_checkpoint_unconfirmed(self):
+        script = "tools.edit_file(path='a.py', old='x = 1', new='x = 7')\nresult = 1"
+        self.journal.intent("m2-1", "run_script", {"script": script}, 1)
+        self.run_script(script)
+        saved = recover(self.root, write_patch=False)
+        self.assertEqual(saved["status"], "unknown_execution_state")
+        self.assertEqual(saved["changed_paths"], [])
+        self.assertEqual(len(saved["unconfirmed_checkpoints"]), 1)
+
+    def test_escaped_stdout_does_not_crash_session(self):
+        for expr in (r'print("\x1b" * 800)', r'print("\u03c0" * 800)'):
+            row = self.run_script(f"{expr}\nresult = 'ok'")
+            self.assertEqual(row["status"], "ok", row)
+            self.assertFalse(self.s.closed)
+            self.assertNotIn("stdout", row)
+            self.assertTrue(row["truncated"])
+            self.assertLessEqual(len(wire(row)), CHARS)
+
+    def test_converse_nonblocking_stdin_respects_timeout(self):
+        flood = (
+            "import json, os, time\n"
+            "frame = (json.dumps({'op': 'call', 'tool': 'read_file', 'args': {'path': 'a.py'}}) + '\\n').encode()\n"
+            "for _ in range(300):\n"
+            "    os.write(3, frame)\n"
+            "time.sleep(5)\n"
+        )
+        started = time.monotonic()
+        row = self.run_script(flood, timeout_s=1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(row["status"], "timeout", row)
+        self.assertEqual(row["error_code"], "script_timeout")
+        self.assertLess(elapsed, 4.0)
+
+    def test_code_session_uses_injected_clock(self):
+        session = CodeSession(
+            ScriptRunner(), TREE, ALLOWED, editable=EDITABLE, deadline=10.0, clock=lambda: 10.0
+        )
+        row = json.loads(session.dispatch(choice(1, "run_script", script="result = 1")))
+        self.assertEqual(row["error_code"], "budget_exhausted")
+
+    def test_breaker_handles_code_mode_tools(self):
+        for tool, args in (
+            ("run_script", {"script": "raise RuntimeError('x')"}),
+            ("search_tools", {"query": "edit"}),
+        ):
+            breaker = Breaker()
+            fail = {"status": "error", "error_code": "script_error", "content": "boom"}
+            self.assertIsNone(breaker.observe(tool, args, fail))
+            hint = breaker.observe(tool, args, fail)
+            self.assertIsInstance(hint, dict)
+            self.assertEqual(hint["role"], "user")
+            with self.assertRaises(Stop) as stopped:
+                breaker.observe(tool, args, fail)
+            self.assertEqual(stopped.exception.status, "stalled")
 
 
 if __name__ == "__main__":

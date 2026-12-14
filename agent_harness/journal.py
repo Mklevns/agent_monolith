@@ -151,6 +151,19 @@ def recover(root: Path, *, write_patch: bool = True) -> Record:
     requests = 0
     torn = False
     confirmed = set()
+    pending_trees: set[str] = set()
+
+    def load_checkpoint(key: object) -> Tree:
+        if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
+            raise ValueError("invalid checkpoint")
+        path = root / "trees" / key
+        if path.is_symlink():
+            raise ValueError("linked checkpoint")
+        data = path.read_bytes()
+        if sha(data) != key:
+            raise ValueError("corrupt checkpoint")
+        return validate(decode(data.decode()), allowed)
+
     with (root / "events.jsonl").open("rb") as events:
         for sequence, line in enumerate(events):
             if not line.endswith(b"\n"):
@@ -176,15 +189,7 @@ def recover(root: Path, *, write_patch: bool = True) -> Record:
                 raise ValueError("manifest mismatch")
             if kind in ("begin", "outcome", "intent"):
                 key = row["tree"]
-                if not re.fullmatch("[a-f0-9]{64}", key):
-                    raise ValueError("invalid checkpoint")
-                path = root / "trees" / key
-                if path.is_symlink():
-                    raise ValueError("linked checkpoint")
-                data = path.read_bytes()
-                if sha(data) != key:
-                    raise ValueError("corrupt checkpoint")
-                tree = validate(decode(data.decode()), allowed)
+                tree = load_checkpoint(key)
                 confirmed.add(key)
                 if kind == "begin":
                     initial = latest = tree
@@ -192,10 +197,20 @@ def recover(root: Path, *, write_patch: bool = True) -> Record:
                     if pending or tree != latest:
                         raise ValueError("invalid intent")
                     pending = row["call_id"]
+                    pending_trees.clear()
                 else:
                     if not pending or pending != row["call_id"]:
                         raise ValueError("unpaired outcome")
+                    confirmed.update(pending_trees)
+                    pending_trees.clear()
                     latest, pending = tree, None
+            elif kind in ("bridge_intent", "bridge_outcome", "script_end"):
+                if not pending:
+                    raise ValueError("unpaired bridge event")
+                key = row.get("tree")
+                if key is not None:
+                    load_checkpoint(key)
+                    pending_trees.add(key)
             elif kind == "request":
                 requests += 1
             elif kind == "terminal":

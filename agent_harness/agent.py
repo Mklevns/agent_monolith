@@ -148,7 +148,9 @@ class Breaker:
         )
 
     def observe(self, name, args, row):
-        target = args.get("path", args.get("command", args.get("script", "")).strip())
+        target = args.get(
+            "path", args.get("command", args.get("script", args.get("query", ""))).strip()
+        )
         if name == "bash":
             target = re.sub(r"/tmp/[\w.-]+", "/tmp/*", target)
         key = (name, target)
@@ -176,6 +178,8 @@ class Breaker:
                     "write_file": "Check the destination. Edit existing files instead of recreating them.",
                     "read_file": "Check the approved path and line or log cursor.",
                     "bash": "Inspect the diagnostic and change the failing command or source before retrying.",
+                    "run_script": "Inspect the script error or timeout and fix the script before retrying.",
+                    "search_tools": "Try a simpler keyword or inspect the declared tool names.",
                 }[name]
             )
         return None
