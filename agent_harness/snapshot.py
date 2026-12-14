@@ -170,6 +170,9 @@ def export(before,after,allowed):
         base=git(root,"write-tree").decode().strip()
         for name in before:
             (root/name).unlink()
+        parents={parent for name in before for parent in Path(name).parents if parent!=Path(".")}
+        for parent in sorted(parents,key=lambda path:len(path.parts),reverse=True):
+            (root/parent).rmdir()
         materialize(root,after)
         git(root,"add","--all")
         patch=git(root,"diff","--cached","--no-renames","--no-ext-diff","--no-textconv",

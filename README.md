@@ -1,35 +1,126 @@
-# agent_monolith
+# Agent Monolith
 
-> A minimalist, single-process local coding agent harness with per-call rootless Podman isolation, hard resource bounds, and independent patch verification.
+`agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The source checkout stays untouched.
 
-**agent_monolith** is a Python CLI harness designed to run local coding models offline against a pinned `llama.cpp` server (`llama-server`). Rather than relying on multi-agent orchestration, MCP servers, arbitrary plugins, or remote fallbacks, it uses a single-process loop, a single server slot, and four tightly constrained tools to produce reviewable diffs, independent verification evidence, and honest terminal exit statuses within strict resource budgets.
+Normal runs start `./routes`, a driver linked to the pinned llama.cpp server handlers. It communicates over stdin and stdout and uses one inference slot. Only the optional `live` diagnostic connects to an existing HTTP server at `127.0.0.1:8080`.
 
----
+## Install from source
 
-## Design Philosophy
+Use the public main branch. Run the commands below from the harness root, including after installing the CLI. The Python package does not bundle the driver, fixtures or model weights.
 
-* **Single-loop minimalism:** One Python 3.11+ CLI, one local inference slot, four tools, and zero subagents, recursive summarizers, or runtime plugin loading.
-* **Per-invocation rootless isolation:** Every tool call executes inside a fresh, zero-network, rootless Podman container with SELinux enforcement, read-only rootfs, dropped capabilities, and strict CPU, memory, process, disk, and wall-time caps.
-* **Trusted host boundary:** The host owns the CLI, budgets, event journal, diff exporter, and independent grader. Containers never mount the source checkout, user home directory, sockets, or GPUs.
-* **Independent verification & safe-stop recovery (`verify_on_stop`):** Neither model claims nor inline lint hooks mark a run verified. After container teardown, the host exports a bounded diff and independently grades the last confirmed checkpoint in a fresh isolated copy—recovering valid fixes even when a run hits a hard stop or discards a polluted shell workspace.
-* **Prefix-preserving context:** The system prompt, tool schemas, and task description are frozen at startup, keeping request prefixes stable for KV-cache reuse while bounding every tool output to 4,000 characters and 1,200 tokens.
+```bash
+git clone --branch main https://github.com/Mklevns/agent_monolith.git
+cd agent_monolith
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -e .
+agent-harness --help
+python3 -m unittest discover -s tests
+```
 
----
+Python 3.11 or later is required. You can also use `python3 -m agent_harness` in place of `agent-harness`. The scripted tests and the two planning commands work without model weights.
 
-## Architecture & Four-Tool Contract
+```bash
+agent-harness phase4 plan
+agent-harness phase5 plan
+```
 
-All file operations use relative paths, directory-relative `O_NOFOLLOW` traversal, and atomic same-directory replacements. Symlinks, special files, binary mutations, and parent-directory traversal are rejected.
+## Prepare the qualified host
 
-| Tool | Behavior & Constraints |
+The production profile checks for two visible NVIDIA GPUs with at least 13,200 MiB free each, the pinned GGUF and a matching sandbox image. The reference host runs Fedora 45 with rootless Podman, enforcing SELinux, seccomp and cgroups v2. The offline image builder uses the host Python, Rust and GCC toolchains and Fedora library paths.
+
+Set `LLAMA_ROOT` to a CUDA-enabled llama.cpp checkout at `e985837fb173deda811150be0f003d585c950504` with shared libraries in `build/bin`. Set `MODEL` to the GGUF matching the SHA-256 in `agent_harness/phase3.py`. Leave both GPUs free.
+
+```bash
+umask 077
+export TMPDIR="$(mktemp -d "$PWD/.m1-cache-tmp.XXXXXXXX")"
+export LLAMA_ROOT="$HOME/llama.cpp"
+export MODEL="/absolute/path/to/model.gguf"
+bash build.sh
+agent-harness doctor --model "$MODEL"
+agent-harness phase1
+agent-harness phase2 --model "$MODEL"
+agent-harness phase3 --self-test
+```
+
+`doctor` records host, model and GPU diagnostics. Phase 1 exercises sandbox isolation. Phase 2 rebuilds the cached image and tests the tool protocol. Rerun it after helper changes. The Phase 3 self-test runs scripted checks only. For the live fixture suite, use `agent-harness phase3 --model "$MODEL"`. Historical campaign qualification requires additional private assets described in [PUBLIC-SOURCE.md](PUBLIC-SOURCE.md).
+
+## Run a task
+
+Choose a separate, clean SHA-1 Git checkout with a regular `.git` directory and no untracked files. This example assumes the checkout contains `pagination.py` and a standard-library unittest module named `test_pagination.py`.
+
+```bash
+REPO="/absolute/path/to/clean/repo"
+agent-harness run \
+  --model "$MODEL" \
+  --repo "$REPO" \
+  --commit "$(git -C "$REPO" rev-parse --verify HEAD)" \
+  --file pagination.py \
+  --read-only test_pagination.py \
+  --task "Fix the off-by-one boundary error in pagination.py" \
+  --check "python3 -B -m unittest test_pagination" \
+  --json
+```
+
+Supply the full 40-character lowercase SHA of the current HEAD and at least one existing input. Repeat these options for each relative path. Include all source and test dependencies the check needs.
+
+| Option | Access |
 |---|---|
-| `read_file(path, start?, end?)` | 1-indexed inclusive line paging with bounded output and offset paging for oversized single lines. Supports read-only virtual log lookups scoped strictly to the active run. |
-| `edit_file(path, old, new)` | Requires a non-empty literal `old` match occurring exactly once (counting overlaps). Preserves untouched bytes and file modes; returns numbered candidate snippets on ambiguity. |
-| `write_file(path, content)` | Exclusive creation of new UTF-8 files (with safe parent directory creation). Never overwrites existing paths. |
-| `bash(command, timeout_s?)` | Non-interactive, clean-environment shell inside the disposable workspace copy (`60s` default, capped at `600s` within remaining session deadline). Unclean exits or timeouts discard shell mutations without corrupting prior confirmed checkpoints. |
+| `--file` | Tracked input the agent can edit |
+| `--read-only` | Tracked input protected from changes |
+| `--create` | Optional new file the agent may create |
 
----
+The host exports the patch, reapplies it to a fresh copy and runs the operator's `--check` in a new sandbox. Without a check the result can be `unverified`. The production `verify_on_stop` feature can check the last confirmed patch after an eligible early stop if enough time remains. Inspect the patch before applying it.
 
-## v1.0.0 Benchmark Results
+## Results and recovery
+
+`--json` prints the result including the evidence directory. The following exit codes apply to run outcomes. Argument parsing errors also use exit code 2.
+
+| Exit | Status |
+|---:|---|
+| 0 | `verified` |
+| 1 | `failed_checks` |
+| 2 | `unverified` |
+| 3 | `budget_exhausted` |
+| 4 | `stalled` |
+| 5 | `context_limit` |
+| 6 | `unknown_execution_state` |
+| 7 | `infrastructure_error` |
+| 130 | `interrupted` |
+
+Pass the attempt directory containing `manifest.json` and `events.jsonl` to recover the last confirmed snapshot. Recovery writes `recovered.patch` when changes exist. It never reruns a tool.
+
+```bash
+RUN_ID="replace-with-run-id"
+agent-harness recover "evidence/M3/$RUN_ID/attempt" --json
+```
+
+Keep evidence private. It can contain source snapshots, patches, task descriptions and excerpts of verification output. Raw tool logs live in session memory.
+
+## Tools and isolation
+
+The agent has 30 model requests and a 1,200-second deadline. Tool results are bounded by 4,000 characters and 1,200 tokens. Each sandbox invocation gets a fresh workspace with no network or host checkout mount, a read-only root filesystem and limits on processes, CPU, memory and storage.
+
+| Tool | Behavior |
+|---|---|
+| `read_file` | Pages through text or a retained session log. |
+| `edit_file` | Replaces exactly one literal match, preserving untouched bytes and mode. |
+| `write_file` | Creates a new approved UTF-8 file exclusively. |
+| `bash` | Runs a non-interactive shell with a 60-second default and 600-second maximum, subject to the remaining deadline. |
+
+Shell changes can survive a nonzero exit if the snapshot passes validation. Timeouts and rejected snapshots leave the last confirmed tree intact. A verification child timeout or failing command counts as a failed check unless the overall budget expires.
+
+## Inspect managed containers
+
+The runner records the container name before launch and removes the container on teardown. On acquiring its lock it checks the marker and scans for managed containers belonging to the same state directory. To inspect containers across checkouts, run
+
+```bash
+podman ps -a --filter label=io.agent-harness.phase1=managed
+```
+
+Avoid system-wide cleanup. An older container without a state label needs its original marker or manual inspection.
+
+## Historical v1.0.0 benchmark results
 
 Evaluated offline on Fedora 45 using `Qwen3-Coder-30B-A3B` (`Q5_K_M`, 32,768-token single-slot context, `temperature=0`, `seed=42`, 30-request / 1,200-second ceiling) across 10 Python and Rust tasks (8 development + 2 held-out tasks × 3 interleaved rounds per arm = 60 trials):
 
@@ -59,69 +150,9 @@ Evaluated offline on Fedora 45 using `Qwen3-Coder-30B-A3B` (`Q5_K_M`, 32,768-tok
 
 ---
 
-## Requirements & Quickstart
-
-### Prerequisites
-
-* **OS:** Fedora Linux (tested on Fedora 45) with **enforcing SELinux** and cgroups v2 enabled.
-* **Container Runtime:** Rootless **Podman** with a prebuilt, pinned offline sandbox image (with prepackaged Python wheels and Rust crate caches).
-* **Runtime:** Python **3.11+** (standard library only for the core loop).
-* **Inference Backend:** Local `llama-server` (`llama.cpp`) bound to a loopback address (`127.0.0.1`), configured with `--no-context-shift`, `-np 1`, and `--jinja`.
-
-### Installation
-
-```bash
-git clone git@github.com:USERNAME/agent_monolith.git
-cd agent_monolith
-git checkout v1.0.0
-python3 -m pip install -e .
-```
-
-### Preflight Verification (`doctor`)
-
-Before running tasks, verify GPU visibility, SELinux enforcement, rootless Podman limits, model/template hashes, and `llama-server` connectivity:
-
-```bash
-agent-monolith doctor
-```
-
-### Running a Task
-
-Start from a clean Git commit in your target repository (dirty working trees are refused by default) and supply an isolated, owner-only temporary directory:
-
-```bash
-agent-monolith run \
-  --repo /path/to/clean/repo \
-  --commit HEAD \
-  --task "Fix the off-by-one boundary error in pagination.py" \
-  --check "pytest tests/test_pagination.py" \
-  --temp-dir /path/to/private/tmp
-```
-
-* **`--check`** runs independently in a fresh isolated copy after the agent finishes (or at an eligible safe stop).
-* **Output:** Produces a reviewable unified diff, a structured JSON summary with a deterministic terminal status (`verified`, `unverified`, `failed_checks`, `exhausted_budget`, `stalled`, `interrupted`, `context_limit`, `unknown_state`, or `infra_failure`), and never modifies the source checkout directly.
-
----
-
-## Cleanup & Operations
-
-Every invocation enforces container termination and removal before proceeding, and restarts reap any abandoned run containers. To audit or clean up manually after an unexpected host interruption:
-
-```bash
-# Verify zero active or leaked containers remain
-podman ps -a
-
-# Remove any stopped run containers if needed
-podman container prune -f
-```
-
-Raw tool output logs are purged by default upon run completion; only structured journals, patch hashes, and metrics are retained.
-
----
-
 ## Known Limitations (v1.0.0)
 
-* **Single-slot execution:** Built for one active session per `llama-server` slot at a 32,768-token context window.
+* **Single-slot execution:** Built for one active session per driver slot at a 32,768-token context window.
 * **Cross-file Rust signature propagation (`R3`):** When updating a function signature to return `Result`, the agent frequently stalls on compiler mismatches (`E0277`) in downstream callers without targeted post-edit diagnostics.
 * **Streaming Unicode boundaries (`R5`):** Multi-byte UTF-8 boundary handling in streaming Rust parsers succeeded in 1/3 holdout trials.
 * **Disabled optional features:** Workspace scope guidance, automatic post-edit hooks, completion reminders, working scratchpad notes, and mid-run context rebuilding were evaluated in Phase 5 and left **disabled** in v1.0.0 because they either regressed solve rates or never activated within the 32K window.

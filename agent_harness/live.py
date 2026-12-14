@@ -4,8 +4,12 @@ import http.client
 import json
 from pathlib import Path
 
+from .schema import decode
 from .probes import protocol
 from .sweep import monitor, memory_stats
+
+
+MAX_RESPONSE = 4 * 1024**2
 
 
 def call(path, body=None):
@@ -17,7 +21,12 @@ def call(path, body=None):
         response = client.getresponse()
         if response.status != 200:
             raise RuntimeError(f"{path} returned HTTP {response.status}")
-        return json.loads(response.read(4_194_304))
+        raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise ValueError("HTTP response exceeds 4 MiB")
+        if response.length:
+            raise ValueError("truncated HTTP response")
+        return decode(raw.decode("utf-8"))
     finally:
         client.close()
 

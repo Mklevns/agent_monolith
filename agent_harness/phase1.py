@@ -8,7 +8,7 @@ import uuid
 
 from .fixtures import ensure, fixtures, roundtrip
 from .image import build
-from .sandbox import Runner, REQUIRED, LOG_LIMIT, checked, flags, require
+from .sandbox import Runner, REQUIRED, LOG_LIMIT, checked, require
 
 PY=["/usr/bin/python3","-I","-B","-c"]
 STRESS="""import errno, os, subprocess, time
@@ -114,13 +114,14 @@ def acceptance(runner,out,report):
         else:
             raise
     name="ah-m1-"+uuid.uuid4().hex
-    runner.journal.write_text(name)
     try:
-        checked(runner.pod(*flags(name,runner.image,60)))
-        restarted=Runner(runner.state)
-        ensure(restarted.reap()<=5,"restart cleanup")
+        # Simulate a lost marker while retaining the state-scoped labels.
+        checked(runner.pod(*runner.launch_args(name,60)))
+        ensure(runner.reap()<=5,"restart cleanup")
+        status=runner.pod("container","exists",name)
+        ensure(not status["timeout"] and status["code"]==1,"orphan still present")
     finally:
-        runner.reap()
+        runner.remove(name)
     report["M1-02"]="pass"
     report["container_patch"]=roundtrip(out,runner)
     report["M1-03"]="pass"

@@ -48,8 +48,6 @@ def grade(runner, base, expected, info, config, deadline, clock=time.monotonic):
     ok = (r["code"]==0 and after==tree and not r["timeout"] and
           (not fixture or (not r["omitted"] and r["stdout"].strip()==fixture+" OK")))
     status = "verified" if ok else "failed_checks"
-    if r["code"] in (125,126,127) or r["timeout"]:
-        status = "infrastructure_error"
     if clock()>=deadline:
         status = "budget_exhausted"
     return dict(status=status,reason="independent check "+status,command=argv,

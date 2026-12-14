@@ -228,8 +228,7 @@ def loop(model,session,journal,report,task,frame,clock,config=None):
         if flag=="named_checks" and changed and name in ("edit_file","write_file") and row["status"]=="ok":
             row=exp.public_check(session.runner,tree,config["fixture"],session.deadline,clock,number,journal,row,session.counter)
             payload=wire(row)
-        journal.tool_us=round((clock()-start)*1e6)
-        journal.outcome(tree,row)
+        journal.outcome(tree,row,tool_us=round((clock()-start)*1e6))
         if changed and config.get("stage"):
             journal.event("checkpoint_change",request=number,tree=sha(encoded(tree)))
         messages.extend([msg,dict(role="tool",tool_call_id=key,content=payload)])

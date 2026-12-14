@@ -106,7 +106,7 @@ def details(root):
 
 def decision(c,a,active=True):
     losses=[k for k in b.DEV if c["by_task"][k]-a["by_task"][k]>=2]
-    if not active or not a["eligible"] or not c["eligible"]:
+    if not active or not a["eligible"] or not c["eligible"] or None in (a["solves_per_hour"],c["solves_per_hour"]):
         return "insufficient evidence"
     if losses or a["solves_per_hour"]<c["solves_per_hour"]:
         return "leave off"
@@ -188,16 +188,21 @@ def campaign(root,model,qualification,previous=None):
 
 
 def main(argv):
-    import sys
-    if __name__=="__main__":
-        sys.modules["agent_harness.phase5"]=sys.modules[__name__]
-    p=argparse.ArgumentParser()
+    p=argparse.ArgumentParser(prog="python3 -m agent_harness phase5")
+    configure(p)
+    return cli(p.parse_args(argv),p)
+
+
+def configure(p):
+    p.set_defaults(handler=cli,parser=p)
     p.add_argument("action",choices=["qualify","run","plan","audit"])
     p.add_argument("--qualification",type=Path)
     p.add_argument("--suite",type=Path)
     p.add_argument("--previous",type=Path)
-    p.add_argument("--model",type=Path,default=Path(q.load(q.OLD)["model"]))
-    args=p.parse_args(argv)
+    p.add_argument("--model",type=Path)
+
+
+def cli(args,p):
     ensure(Path.cwd()==Path(__file__).resolve().parents[1],"trusted root required")
     token=b.VERSION.set(2)
     try:
@@ -212,10 +217,10 @@ def main(argv):
             return 0
         if args.action=="run":
             ensure(args.qualification is not None,"set --qualification")
+        model=q.resolve_model(args.model,p)
         root=ROOT/(args.action+"-"+str(time.time_ns()))
         root.mkdir(mode=0o700,parents=True)
         print("Evidence",root,flush=True)
-        model=args.model.resolve(strict=True)
         try:
             if args.action=="qualify":
                 qualify(root,model)

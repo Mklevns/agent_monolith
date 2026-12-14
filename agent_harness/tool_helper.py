@@ -89,12 +89,13 @@ def frame(kind, data):
     sys.stdout.buffer.flush()
 
 
-def shell(command):
+def run_child(argv, *, announce=False):
     # Child stdout/stderr are distinct pipes. Only this wrapper writes protocol frames.
-    with subprocess.Popen(["/usr/bin/bash", "--noprofile", "--norc", "-o", "pipefail",
-                           "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env={"PATH":"/usr/bin:/bin", "HOME":"/tmp",
                                                        "LANG":"C.UTF-8"}) as p:
+        if announce:
+            frame(4, b"started")
         with selectors.DefaultSelector() as sel:
             sel.register(p.stdout, selectors.EVENT_READ, 1)
             sel.register(p.stderr, selectors.EVENT_READ, 2)
@@ -111,7 +112,9 @@ def shell(command):
 if __name__ == "__main__":
     tool, args = json.load(sys.stdin)
     if tool == "bash":
-        shell(args["command"])
+        run_child(["/usr/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", args["command"]])
+    elif tool == "verify":
+        run_child(args["argv"], announce=True)
     else:
         try:
             file_op(tool, args)

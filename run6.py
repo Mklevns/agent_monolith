@@ -161,7 +161,7 @@ def audit_one(root,m,row):
         config.update(initial=phase3.manifest(base),require_teardown=True)
         cfg = q.load(path/"manifest.json")
         ensure(cfg["config"]==config and cfg["task"]==task and r["config_hash"]==sha(encoded(config)), "config")
-        saved = recover(path)
+        saved = recover(path, write_patch=False)
         ensure(saved["status"]==r["status"] and trace[-1]["kind"]=="terminal"
                and saved["requests"]==r["requests"]<=30 and saved["patch_sha256"]==r["patch_sha256"]
                and not saved["unconfirmed_checkpoints"], "journal")
@@ -194,10 +194,10 @@ def decide(finished):
         totals[arm] = dict(verified=len(wins), holdout=sum(r["holdout"] for r in wins),
                            development=sum(not r["holdout"] for r in wins),
                            tasks={k:sum(r["pair"][:2]==k for r in wins) for k in bench.ALL},
-                           median_us=statistics.median(times), solves_hour=3.6e9*len(wins)/sum(times),
+                           median_us=statistics.median(times), solves_hour=metrics.solves_per_hour(len(wins), times),
                            infrastructure=sum(r["status"]=="infrastructure" for r in subset))
     a,b = totals.values()
-    veto = a["infrastructure"] or b["infrastructure"] or b["holdout"]<a["holdout"] or any(
+    veto = None in (a["solves_hour"], b["solves_hour"]) or a["infrastructure"] or b["infrastructure"] or b["holdout"]<a["holdout"] or any(
         b["tasks"][k]+2<=a["tasks"][k] for k in bench.ALL)
     gain = b["verified"]>a["verified"] or (b["verified"]==a["verified"] and b["median_us"]<=.9*a["median_us"])
     return dict(arms=totals,eligible_pending_safety_review=bool(not veto and gain and b["solves_hour"]>=a["solves_hour"]))

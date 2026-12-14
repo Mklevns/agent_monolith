@@ -118,11 +118,11 @@ class Gates(unittest.TestCase):
 
     def test_crash_after_write(self):
         orig=journal.Journal.outcome
-        def crash(log,tree,row):
+        def crash(log,tree,row,*,tool_us):
             if "new" in tree:
                 log.checkpoint(tree)
                 raise OSError("fault before recording outcome")
-            orig(log,tree,row)
+            orig(log,tree,row,tool_us=tool_us)
         with patch.object(journal.Journal,"outcome",crash):
             r=self.play([edit(1),call(2,"write_file","new",content="abc")],
                         dict(allowed=[NAME,"new"],editable=[NAME,"new"]))

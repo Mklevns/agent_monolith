@@ -94,6 +94,12 @@ def insert(root,tag):
 BLOCKERS={"infrastructure_error","unknown_execution_state","interrupted"}
 
 
+def solves_per_hour(wins, times_us):
+    """Count active trial time, excluding gaps between trials."""
+    elapsed=sum(times_us)
+    return 3.6e9*wins/elapsed if elapsed else None
+
+
 def summarize(rows):
     finished=[r for r in rows if r["status"]!="pending"]
     wins=[r for r in finished if r["status"]=="verified"]
@@ -105,7 +111,7 @@ def summarize(rows):
         by_task={k:counts[k] for k in DEV},by_language={l:sum(counts[k] for k in DEV if k[0]==l) for l in "PR"},
         solved_once=len(counts),solved_all=sum(v==3 for v in counts.values()),outcomes=dict(Counter(r["status"] for r in finished)),
         median_s=statistics.median(times)/1e6 if times else None,wall_s=span,
-        solves_per_hour=3600*len(wins)/span if span else None,
+        solves_per_hour=solves_per_hour(len(wins),times),
         totals={k:sum(r[k] or 0 for r in finished) for k in ("elapsed_us","requests","prompt","generated","evaluated","cached","malformed","edit_misses","truncations","tool_us")})
 
 
@@ -147,7 +153,7 @@ def reconcile(root,db,rows):
                and cfg["config"]["initial"]==fixture["inputs"] and sha(cfg["task"].encode())==fixture["task_hash"]
                and sha(encoded(cfg["config"]))==row["config"] and cfg["config"]["benchmark"]==rec["profile"],"config "+tag)
         ensure(all(cfg["config"][k]==v for k,v in meta["profile"].items()),"profile "+tag)
-        saved=recover(path)
+        saved=recover(path,write_patch=False)
         ensure(saved["status"]==row["status"] and saved["patch_sha256"]==row["patch"],"journal "+tag)
         if row["patch"]:
             ensure(digest(path/"changes.patch")==row["patch"],"patch "+tag)
@@ -159,8 +165,10 @@ def reconcile(root,db,rows):
         uses=[e for e in trace if e["kind"]=="usage"]
         ensure(len(uses)==row["requests"]==saved["requests"] and trace[-1]["kind"]=="terminal","usage "+tag)
         for k in ("prompt","generated","cached","evaluated"):
-            total=sum(e[k] for e in uses)
-            ensure(total==row[k]==saved["tokens"][k]==db.execute(f"SELECT coalesce(sum({k}),0) FROM requests WHERE tag=?",(tag,)).fetchone()[0],k+tag)
+            values=[e[k] for e in uses]
+            recorded=[v for (v,) in db.execute(f"SELECT {k} FROM requests WHERE tag=? ORDER BY n",(tag,))]
+            total=None if k in ("cached","evaluated") and None in values else sum(values)
+            ensure(values==recorded and total==row[k]==saved["tokens"][k],k+tag)
         ensure(sum(e["kind"]=="rejected" and ("experiment" not in meta or e["code"]!="denied") for e in trace)==row["malformed"],"malformed "+tag)
         outcomes=[e for e in trace if e["kind"]=="outcome"]
         ensure(sum(e["tool_us"] for e in outcomes)==row["tool_us"] and sum(e["truncated"] for e in outcomes)==row["truncations"]
@@ -209,11 +217,11 @@ def audit(root,rebuild=False):
            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         lines.append("| "+" | ".join(str(v) if v is not None else "—" for v in
-            [r["tag"],r["status"],round(r["elapsed_us"]/1e6,2) if r["elapsed_us"] else None,
+            [r["tag"],r["status"],round(r["elapsed_us"]/1e6,2) if r["elapsed_us"] is not None else None,
              *(r[k] for k in ("requests","generated","evaluated","cached","malformed","edit_misses","truncations"))])+" |")
     lines.extend(["","## Task results","","| Task | Verified | Attempts | Median seconds |","|---|---:|---:|---:|"])
     for k in DEV:
-        ts=[r["elapsed_us"]/1e6 for r in rows if r["task"]==k and r["elapsed_us"]]
+        ts=[r["elapsed_us"]/1e6 for r in rows if r["task"]==k and r["elapsed_us"] is not None]
         lines.append(f"| {k} | {report['by_task'][k]} | {len(ts)} | {round(statistics.median(ts),2) if ts else '—'} |")
     lines.extend(["","## Costs and outcomes","","```json",json.dumps(report,indent=2),"```"])
     if "experiment" in load(root/"manifest.json"):

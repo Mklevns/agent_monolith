@@ -4,12 +4,10 @@ import json
 import threading
 import time
 
-from .sandbox import HELPER, checked
+from .sandbox import HELPER, TOOL, InvalidSnapshot, checked, collect_workspace
 from .schema import Reject, parse, decode
 from .snapshot import validate, MAX_FILES, path_ok
 from .output import Logs, Capture, clip, fits, page, result, wire
-
-TOOL = ["/usr/bin/python3","-I","-B","/opt/tool_helper.py"]
 
 
 def invoke(runner, tree, allowed, tool, args, timeout, capture, deadline):
@@ -30,19 +28,15 @@ def invoke(runner, tree, allowed, tool, args, timeout, capture, deadline):
             response = decode(control)
             if response != {"ok":True}:
                 raise Reject(response.get("error","io_error"),"File operation failed.")
-        collected = runner.pod("exec","-i",name,*HELPER,"collect",limit=26*1024**2,
-                               data=json.dumps(sorted(allowed)).encode())
-        # M4 scores a completed, discarded invocation as a terminal scope failure.
-        # Any failure of the context manager's teardown still overrides this rejection.
-        if (shell and getattr(runner,"benchmark_scope",False) is True
-                and capture.exit is not None and not capture.buffer
-                and collected["code"]==1 and not collected["timeout"] and not collected["omitted"]
-                and not collected["stdout"] and collected["stderr"].rstrip().endswith((
-                    "\nValueError: unapproved or oversized output","\nValueError: link or special file"))):
-            raise Reject("discarded_snapshot","Rejected shell output. No changes accepted.")
-        body = checked(collected)
-        # The collected tree is untrusted even after successful execution.
-        candidate = validate(decode(body),allowed)
+        if shell and (capture.exit is None or capture.buffer):
+            raise RuntimeError("missing shell exit frame")
+        try:
+            candidate = collect_workspace(runner, name, allowed)
+        except InvalidSnapshot:
+            if not shell:
+                raise
+            code = "discarded_snapshot" if getattr(runner,"benchmark_scope",False) is True else "invalid_tree"
+            raise Reject(code,"Rejected shell output. No changes accepted.") from None
     return r,candidate
 
 
@@ -130,14 +124,15 @@ class Session:
                 self.seen.add(key)
                 if tool in ("write_file","edit_file") and args["path"] not in self.editable and not (self.virtual_notes and args["path"]==".agent_notes.md"):
                     raise Reject("protected_path","This file is read-only.")
-                row,candidate = self.execute(tool,args)
-                if any(candidate.get(p)!=self._tree.get(p) for p in self.allowed-self.editable):
-                    raise Reject("protected_path","Discarded changes to read-only files.")
-                if not fits(row,self.counter):
-                    raise RuntimeError("result exceeds bounds")
-                encoded = wire(row)
-                self._tree = candidate
-                return encoded
+                with self.logs.transaction():
+                    row,candidate = self.execute(tool,args)
+                    if any(candidate.get(p)!=self._tree.get(p) for p in self.allowed-self.editable):
+                        raise Reject("protected_path","Discarded changes to read-only files.")
+                    if not fits(row,self.counter):
+                        raise RuntimeError("result exceeds bounds")
+                    encoded = wire(row)
+                    self._tree = candidate
+                    return encoded
             except Reject as exc:
                 row = result("error",str(exc),error_code=exc.code)
             except Exception as exc:

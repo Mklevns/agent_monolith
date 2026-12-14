@@ -9,23 +9,41 @@ import sys
 def mount_issues(mounts, secrets_present, devices):
     # Report only container destinations, never mount sources, options or secret contents.
     known={"/","/work","/tmp","/proc","/dev","/sys","/run/.containerenv",
-           "/etc/hostname","/etc/hosts","/etc/resolv.conf"}
+           "/etc/hostname","/etc/hosts","/etc/resolv.conf",
+           "/dev/pts","/dev/shm","/dev/mqueue","/dev/console","/dev/ptmx",
+           "/dev/null","/dev/zero","/dev/full","/dev/random","/dev/urandom","/dev/tty"}
     rejected=[{"unexpected_mount":m[4],"filesystem":m[m.index("-")+1]}
               for m in mounts if m[4] not in known
-              and not m[4].startswith(("/proc/","/dev/","/sys/"))]
+              and not m[4].startswith(("/proc/","/sys/"))]
     if secrets_present:
         rejected.append({"forbidden_path":"/run/secrets"})
     rejected.extend({"forbidden_device":str(dev)} for dev in devices)
     return rejected
 
 
+def cgroup_checks(root):
+    def numbers(name, count):
+        try:
+            fields=(root/name).read_text().split()
+            if len(fields)==count and all(v.isdecimal() for v in fields):
+                return tuple(map(int,fields))
+        except (OSError,ValueError):
+            pass
+        return (-1,)*count
+
+    quota,period=numbers("cpu.max",2)
+    return dict(cpu=0<quota<=2*period, memory=0<numbers("memory.max",1)[0]<=1024**3,
+                swap=numbers("memory.swap.max",1)[0]==0, pids=0<numbers("pids.max",1)[0]<=64)
+
+
+def forbidden_devices(root):
+    return [dev for dev in root.iterdir() if dev.name.startswith(("nvidia","dri","kvm"))]
+
+
 def inspect():
     status=dict(line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
     mounts=[s.split() for s in Path("/proc/self/mountinfo").read_text().splitlines()]
-    issues=mount_issues(mounts,os.path.lexists("/run/secrets"),Path("/dev").glob("nvidia*"))
-    def cg(name):
-        return Path("/sys/fs/cgroup",name).read_text().strip()
-    quota,period=map(int,cg("cpu.max").split())
+    issues=mount_issues(mounts,os.path.lexists("/run/secrets"),forbidden_devices(Path("/dev")))
     def bounded(path,limit):
         v=os.statvfs(path)
         return (v.f_blocks*v.f_frsize <= limit and
@@ -38,10 +56,12 @@ def inspect():
                             not Path("/proc/net/route").read_text().splitlines()[1:],
                 mounts=not issues,mount_issues=issues,
                 root_ro=bool(os.statvfs("/").f_flag & os.ST_RDONLY),
-                cpu=0<quota<=2*period, memory=0<int(cg("memory.max"))<=1024**3,
-                swap=cg("memory.swap.max")=="0",pids=0<int(cg("pids.max"))<=64,
+                **cgroup_checks(Path("/sys/fs/cgroup")),
                 workspace=bounded("/work",64*1024**2),temp=bounded("/tmp",128*1024**2),
                 canary="HARNESS_CANARY" not in os.environ and not Path(sys.argv[2]).exists())
+
+
+SKIP={"target","build","dist","__pycache__",".pytest_cache",".agent_notes.md"}
 
 
 def collect(allowed):
@@ -50,15 +70,16 @@ def collect(allowed):
     def fail(error):
         raise error
     for root,dirs,files in os.walk(".",onerror=fail,followlinks=False):
+        dirs[:] = [name for name in dirs if name not in SKIP]
         for name in dirs+files:
+            if name in SKIP:
+                continue
             path=Path(root,name)
             info=path.lstat()
             if stat.S_ISDIR(info.st_mode):
                 continue
             if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
                 raise ValueError("link or special file")
-            if any(x in {"target","build","dist","__pycache__",".pytest_cache",".agent_notes.md"} for x in path.parts):
-                continue
             size+=info.st_size
             if str(path) not in allowed or size>4*1024**2 or len(tree)>=512:
                 raise ValueError("unapproved or oversized output")
@@ -77,4 +98,9 @@ if __name__=="__main__":
                 f.write(content.encode())
             path.chmod(0o755 if executable else 0o644)
     elif sys.argv[1]=="collect":
-        print(json.dumps(collect(set(json.load(sys.stdin))),ensure_ascii=False))
+        allowed=set(json.load(sys.stdin))
+        try:
+            tree=collect(allowed)
+        except ValueError:
+            tree={"error":"invalid_snapshot"}
+        print(json.dumps(tree,ensure_ascii=False))

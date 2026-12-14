@@ -1,6 +1,7 @@
 """Rootless Podman boundary. No bind mounts, network fallback or implicit pulls."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,11 +12,16 @@ import subprocess
 import time
 import uuid
 
+from .journal import publish, sync_dir
 from .snapshot import validate
+from .output import Capture, Logs
+from .schema import decode
 
 REQUIRED=set("nonroot caps no_privs seccomp label private_net mounts root_ro cpu memory swap pids workspace temp canary".split())
 HELPER=["/usr/bin/python3","-I","-B","/opt/inside.py"]
+TOOL=["/usr/bin/python3","-I","-B","/opt/tool_helper.py"]
 LABEL="io.agent-harness.phase1=managed"
+OWNER="io.agent-harness.state"
 LOG_LIMIT=65536
 
 
@@ -87,6 +93,22 @@ def checked(r):
     return r["stdout"].strip()
 
 
+class InvalidSnapshot(ValueError):
+    """The collector rejected output from a completed command."""
+
+
+def collect_workspace(runner, name, allowed):
+    result = runner.pod("exec","-i",name,*HELPER,"collect",limit=26*1024**2,
+                        data=json.dumps(sorted(allowed)).encode())
+    tree = decode(checked(result))
+    if tree == {"error":"invalid_snapshot"}:
+        raise InvalidSnapshot("collector rejected workspace")
+    try:
+        return validate(tree, allowed)
+    except ValueError as exc:
+        raise InvalidSnapshot("invalid workspace") from exc
+
+
 def flags(name,image,lease,memory_mb=1024):
     if memory_mb not in (128, 1024):
         raise ValueError("invalid memory profile")
@@ -122,6 +144,8 @@ class Runner:
         self.env={k:os.environ[k] for k in ("HOME","USER","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
         self.env.update(PATH="/usr/bin:/bin",LC_ALL="C",XDG_CONFIG_HOME=str(config))
         self.journal=self.state/"active"
+        self.owner=hashlib.sha256(os.fsencode(self.state)).hexdigest()
+        self._locked=False
         self.image=None
         self.metrics=[]
 
@@ -137,7 +161,6 @@ class Runner:
                 or not security.get("seccompEnabled") or host["cgroupVersion"]!="v2"
                 or Path("/sys/fs/selinux/enforce").read_text().strip()!="1"):
             raise RuntimeError("rootless, SELinux enforcement, seccomp and cgroup v2 required")
-        self.reap()
         image=checked(self.pod("import",str(archive.resolve()),timeout=180)).removeprefix("sha256:")
         if not re.fullmatch("[0-9a-f]{64}",image):
             raise RuntimeError("missing imported image ID")
@@ -152,35 +175,61 @@ class Runner:
         if status["timeout"] or status["code"] not in (0,1):
             raise RuntimeError("unable to verify container state")
         if status["code"]==0:
-            label=checked(self.pod("inspect","--format",'{{index .Config.Labels "io.agent-harness.phase1"}}',name,timeout=2))
-            if label!="managed":
+            labels=decode(checked(self.pod("container","inspect","--format",
+                                           "{{json .Config.Labels}}",name,timeout=2)))
+            # Only a durable marker can identify a legacy, unscoped container.
+            marker=self.journal.exists() and self.journal.read_text().strip()==name
+            if (labels.get("io.agent-harness.phase1")!="managed" or
+                    not (labels.get(OWNER)==self.owner or (OWNER not in labels and marker))):
                 raise RuntimeError("refuse removal of an unrelated container")
             checked(self.pod("rm","-f","-t","0",name,timeout=4))
         check=self.pod("container","exists",name,timeout=2)
         if check["code"]!=1 or check["timeout"]:
             raise RuntimeError("teardown unconfirmed")
-        self.journal.unlink(missing_ok=True)
+        if self.journal.exists() and self.journal.read_text().strip()==name:
+            self.journal.unlink()
+            sync_dir(self.state)
         return time.monotonic()-start
 
     def reap(self):
+        """Reconcile the durable marker and managed containers under this state's lock."""
+        if not self._locked:
+            raise RuntimeError("reaping requires the runner lock")
+        start=time.monotonic()
         if self.journal.exists():
-            return self.remove(self.journal.read_text().strip())
-        return 0.0
+            self.remove(self.journal.read_text().strip())
+        # The managed label is shared by all checkouts. Never reap a different
+        # state directory's live work, even if the container name looks valid.
+        listing=checked(self.pod("ps","-a","--filter","label="+LABEL,
+                                 "--format",'{{.Names}} {{.Label "'+OWNER+'"}}'))
+        for row in listing.splitlines():
+            name, _, owner=row.partition(" ")
+            if owner==self.owner and re.fullmatch("ah-m1-[0-9a-f]{32}",name):
+                self.remove(name)
+        return time.monotonic()-start
 
     @contextmanager
     def lock(self):
         with (self.state/"lock").open("a") as f:
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            yield
+            self._locked=True
+            try:
+                self.reap()
+                yield
+            finally:
+                self._locked=False
+
+    def launch_args(self,name,lease,memory_mb=1024):
+        args=flags(name,self.image,lease,memory_mb)
+        return [args[0],"--label",OWNER+"="+self.owner,*args[1:]]
 
     @contextmanager
     def container(self,timeout,canary,memory_mb=1024):
-        self.reap()
+        if self.journal.exists():
+            self.reap()
         name="ah-m1-"+uuid.uuid4().hex
-        args=flags(name,self.image,timeout+60,memory_mb)
-        tmp=self.state/"next"
-        tmp.write_text(name)
-        tmp.replace(self.journal)
+        args=self.launch_args(name,timeout+60,memory_mb)
+        publish(self.journal,name.encode())
         metric={"name":name}
         self.metrics.append(metric)
         try:
@@ -206,11 +255,25 @@ class Runner:
             raise ValueError("argv required")
         with self.container(timeout,canary) as name:
             checked(self.pod("exec","-i",name,*HELPER,"seed",data=json.dumps(tree).encode()))
-            r=self.pod("exec",name,*argv,timeout=timeout)
-            if r["timeout"] or r["code"] in (125,126,127):
+            capture = Capture(Logs(per_call=LOG_LIMIT), expect_start=True)
+            outer = self.pod("exec","-i",name,*TOOL,timeout=timeout,sink=capture.feed,
+                             data=json.dumps(["verify",{"argv":argv}]).encode())
+            if outer["timeout"]:
+                if not capture.started or capture.exit is not None:
+                    raise RuntimeError("verification transport timeout")
+            else:
+                checked(outer)
+                if capture.exit is None or capture.buffer:
+                    raise RuntimeError("missing verification exit frame")
+            stdout, stderr = capture.streams
+            r = dict(code=capture.exit, timeout=outer["timeout"], seconds=outer["seconds"],
+                     stdout=stdout.decode(errors="replace"), stderr=stderr.decode(errors="replace"),
+                     omitted=sum(capture.totals)-len(stdout)-len(stderr))
+            if r["timeout"]:
                 return r,tree
-            # Export is untrusted. Even descendants in the container cannot select host paths.
-            body=checked(self.pod("exec","-i",name,*HELPER,"collect",limit=26*1024**2,
-                                  data=json.dumps(sorted(allowed)).encode()))
-            result=validate(json.loads(body),allowed)
+            try:
+                result = collect_workspace(self, name, allowed)
+            except InvalidSnapshot:
+                # No candidate tree can be accepted or compared as unchanged.
+                result = None
         return r,result
