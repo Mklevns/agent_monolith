@@ -19,7 +19,7 @@ from . import preflight6 as p6
 from .preflight6 import canonical, digest, git, require
 
 SCHEDULE = Path("Phase7-Trial-Schedule.json")
-PIN = "464fb131435f65587ffa95bc960420645173c65d24cd2da616c45147397248a6"
+PIN = "c9c12bc3292788326529e89d607f5847d767646c2810636e2e3162fc907754ec"
 ARMS = {"7A": {"feature": None}, "7B": {"feature": "code_mode"}}
 SHAPES = {
     "S1": "search",

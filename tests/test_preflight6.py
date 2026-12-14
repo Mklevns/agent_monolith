@@ -99,3 +99,49 @@ class Preflight(unittest.TestCase):
             path.chmod(0o444)
             with self.assertRaises(ValueError):
                 p.check_manifest(path)
+
+
+HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
+
+
+class HostPins(unittest.TestCase):
+    def test_committed_schedule_keeps_history_and_pending_gate(self):
+        spec = p.design()
+        self.assertIn(spec["host_pins"], ("pending", "pinned"))
+        p.check_host_pins(spec)
+        self.assertEqual(
+            spec["superseded_host_values"],
+            dict(
+                rootfs_sha256="9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+                driver_sha256="60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+                grader="5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
+            ),
+        )
+        pending = p.with_host_pins(spec, None)
+        self.assertEqual(pending["host_pins"], "pending")
+        self.assertTrue(all(pending["reference_settings"][k] is None for k in p.HOST_KEYS))
+        with self.assertRaises(ValueError):
+            p.require_pinned(pending)
+
+    def test_pinning_changes_only_host_keys(self):
+        pending = p.with_host_pins(p.design(), None)
+        pinned = p.with_host_pins(pending, HOST)
+        p.validate(pinned)
+        p.require_pinned(pinned)
+        for key, value in pending["reference_settings"].items():
+            self.assertEqual(pinned["reference_settings"][key], HOST.get(key, value))
+        self.assertNotEqual(pinned["config_sha256"], pending["config_sha256"])
+        self.assertEqual(pinned["trials"], pending["trials"])
+
+    def test_bad_pins(self):
+        pending = p.with_host_pins(p.design(), None)
+        for pins in (dict(HOST, grader="x"), {"grader": "c" * 64}):
+            with self.assertRaises(ValueError):
+                p.with_host_pins(pending, pins)
+        pending["host_pins"] = "pinned"
+        with self.assertRaises(ValueError):
+            p.validate(pending)
+        pinned = p.with_host_pins(p.design(), HOST)
+        pinned["host_pins"] = "pending"
+        with self.assertRaises(ValueError):
+            p.validate(pinned)

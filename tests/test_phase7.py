@@ -111,12 +111,16 @@ HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
 
 
 class HostPins(unittest.TestCase):
-    def test_committed_schedule_is_pending(self):
+    def test_committed_schedule_and_pending_gate(self):
         spec = pre.design()
-        self.assertEqual(spec["host_pins"], "pending")
-        self.assertTrue(all(spec["reference_settings"][k] is None for k in pre.HOST_KEYS))
+        self.assertIn(spec["host_pins"], ("pending", "pinned"))
+        pending = pre.build(None)
+        self.assertEqual(pending["host_pins"], "pending")
+        self.assertTrue(all(pending["reference_settings"][k] is None for k in pre.HOST_KEYS))
         with self.assertRaises(ValueError):
-            pre.require_pinned(spec)
+            pre.require_pinned(pending)
+        with TemporaryDirectory() as td, self.assertRaises(ValueError):
+            run7.freeze(Path(td) / "c", pending, None)
 
     def test_pinned_build_keeps_phase6_settings(self):
         spec = pre.build(HOST)
@@ -151,7 +155,9 @@ class HostPins(unittest.TestCase):
             runner.lock = lambda: __import__("contextlib").nullcontext()
             with (
                 patch.object(run7, "Runner", return_value=runner),
-                patch.object(run7.benchmark_image, "build", return_value=HOST["rootfs_sha256"]),
+                patch.object(
+                    run7.run6.benchmark_image, "build", return_value=HOST["rootfs_sha256"]
+                ),
                 patch.object(run7.q, "profile") as profile,
                 patch.object(run7.q, "identity", return_value=HOST["grader"]),
                 patch.object(run7.codemode, "qualify", return_value=dict(status="pass", checks={})),
@@ -159,7 +165,7 @@ class HostPins(unittest.TestCase):
                     run7.bench, "controls", side_effect=lambda r, d, k, f: (d / f).write_text("{}")
                 ),
                 patch.object(
-                    run7,
+                    run7.run6,
                     "digest",
                     side_effect=lambda p: (
                         HOST["driver_sha256"] if p == Path("routes") else "e" * 64
@@ -173,7 +179,7 @@ class HostPins(unittest.TestCase):
                 return json.loads((root / "host_pins.json").read_text())
 
     def test_requalify_reports_host_pins(self):
-        self.assertEqual(self.requalify(pre.design())["host_pins"], HOST)
+        self.assertEqual(self.requalify(pre.build(None))["host_pins"], HOST)
 
     def test_requalify_checks_existing_pins(self):
         self.assertEqual(self.requalify(pre.build(HOST))["host_pins"], HOST)

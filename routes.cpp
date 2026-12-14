@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
             // The pinned server_http_res supplies a no-op virtual method by default.
             r->on_complete();
         } catch (const std::exception &e) {
-            reply = json{{"error",e.what()}}.dump(-1, ' ', false, json::error_handler_t::replace);
+            reply = json{{"error",e.what()}}.dump_safe();
         } catch (...) {
             reply = R"({"error":"unknown route failure"})";
         }

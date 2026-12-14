@@ -1,4 +1,9 @@
-"""Offline Phase 6 design, provenance and paired-index checks. No model calls."""
+"""Offline Phase 6 design, provenance and paired-index checks. No model calls.
+
+The host-built values in HOST_KEYS (benchmark image, routes driver, grader identity) are
+pinned by the schedule after `run6.py requalify` reports them on the qualified host. The
+values frozen from the parent run are kept under superseded_host_values for the record.
+"""
 
 import json
 import subprocess
@@ -9,8 +14,46 @@ from ..common import encoded as canonical
 from ..common import sha as digest
 
 SCHEDULE = Path("Phase6-Trial-Schedule.json")
-PIN = "f1830dd0d4e8d8156d22d9db8feb9b164692ebca9018977234906f680c0834c2"
+PIN = "ecf84a5d4c4086098c3809b4d245994923d284ab105a432802ee205da73b0b26"
 ARMS: dict[str, Record] = {"5A": {"feature": None}, "5B": {"feature": "verify_on_stop"}}
+HOST_KEYS = ("rootfs_sha256", "driver_sha256", "grader")
+
+
+def is_hash(value):
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def config_hashes(reference, arms):
+    return {a: digest(canonical({**reference, **cfg})) for a, cfg in arms.items()}
+
+
+def check_host_pins(spec):
+    ref = spec["reference_settings"]
+    require(spec.get("host_pins") in ("pending", "pinned"), "host pin status")
+    pending = spec["host_pins"] == "pending"
+    require(
+        all((ref[k] is None) if pending else is_hash(ref[k]) for k in HOST_KEYS), "host pin values"
+    )
+
+
+def require_pinned(spec):
+    require(
+        spec["host_pins"] == "pinned",
+        "host pins pending: run the campaign's requalify step, then --write --host-pins",
+    )
+
+
+def with_host_pins(spec, host_pins):
+    """Return spec with HOST_KEYS set from host_pins (None: pending) and digests recomputed."""
+    host_pins = host_pins or {}
+    require(not host_pins or set(host_pins) == set(HOST_KEYS), "supply every host pin")
+    require(all(is_hash(v) for v in host_pins.values()), "host pins must be SHA-256 hex")
+    ref = {**spec["reference_settings"], **{k: host_pins.get(k) for k in HOST_KEYS}}
+    out = dict(spec, reference_settings=ref, host_pins="pinned" if host_pins else "pending")
+    out["config_sha256"] = config_hashes(ref, spec["arms"])
+    return out
 
 
 def validate(spec):
@@ -30,10 +73,12 @@ def validate(spec):
                         )
                     )
     require(canonical(spec["trials"]) == canonical(expected), "invalid schedule")
-    hashes = {
-        a: digest(canonical({**spec["reference_settings"], **cfg})) for a, cfg in ARMS.items()
-    }
-    require(hashes == spec["config_sha256"], "configuration drift")
+    check_host_pins(spec)
+    require(set(spec["superseded_host_values"]) == set(HOST_KEYS), "superseded host values")
+    require(
+        config_hashes(spec["reference_settings"], ARMS) == spec["config_sha256"],
+        "configuration drift",
+    )
 
 
 def design():
@@ -149,8 +194,18 @@ def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--write", action="store_true", help="rewrite the schedule's host pins")
+    parser.add_argument("--host-pins", type=Path, help="host_pins.json from run6.py requalify")
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
+    if args.write:
+        pins = json.loads(args.host_pins.read_text())["host_pins"] if args.host_pins else None
+        spec = with_host_pins(json.loads(SCHEDULE.read_bytes()), pins)
+        validate(spec)
+        data = (json.dumps(spec, indent=2, sort_keys=False) + "\n").encode()
+        SCHEDULE.write_bytes(data)
+        print(digest(data))
+        return
     if args.manifest:
         check_manifest(args.manifest)
     print(json.dumps(provenance(), indent=2))
