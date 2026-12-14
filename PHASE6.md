@@ -66,6 +66,6 @@ Use the SHA-256 printed by freeze for FROZEN_SHA256. The freeze step runs tests,
 **Pinned, 2026-12-14.** `run6.py requalify` on the Fedora host, at commit 6b5b540, recorded `rootfs_sha256` 887cf98c…1b66, `driver_sha256` 415f7455…7f46 and `grader` df945ad1…b3df. The schedule now reads `pinned`. Step 3 below is the remaining check before M6-01.
 
 1. From the clean phase6-release checkout, after `bash build.sh`, run `python3 -B run6.py requalify /abs/evidence/p6-requal`. This makes no model calls. It builds the benchmark image, checks the strict profile and writes `host_pins.json`.
-2. Run `python3 -B preflight6.py --write --host-pins /abs/evidence/p6-requal/host_pins.json`. Set `PIN` in `agent_harness/benchmarks/preflight6.py` and the schedule hash above to the value it prints, then commit. Phase 7 builds on this schedule, so run `python3 -B preflight7.py --write` afterwards and update its `PIN` as well.
+2. Run `python3 -B preflight6.py --write --host-pins /abs/evidence/p6-requal/host_pins.json`. Set `PIN` in `agent_harness/benchmarks/preflight6.py` and the schedule hash above to the value it prints, then commit. Phase 7 builds on this schedule, so run `python3 -B preflight7.py --write --host-pins /abs/evidence/p7-requal/host_pins.json` (or omit `--host-pins` to keep Phase 7 pending) afterwards and update its `PIN` as well.
 3. Run `requalify` again from the committed checkout. With a pinned schedule it fails on any mismatch. Then continue with M6-01 as written.
 
