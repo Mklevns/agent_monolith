@@ -14,6 +14,8 @@ from .agent import (
 from .common import Record, encoded, ensure, sha
 from .journal import recover, store
 from .runtime import (
+    LIMITS,
+    budgets,
     one,
     preflight,
     production_options,
@@ -124,6 +126,13 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
         parser.add_argument("--check", action="store_true")
         parser.add_argument("--allow-unverified", action="store_true")
     else:
+        for key, (low, high, default) in LIMITS.items():
+            parser.add_argument(
+                "--" + key.replace("_", "-"),
+                type=int,
+                default=default,
+                help=f"{low} to {high} (default {default})",
+            )
         parser.add_argument("--model", type=Path)
         parser.add_argument("--rebuild-image", action="store_true")
         parser.add_argument("--share-check", action="store_true")
@@ -169,6 +178,11 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
 
 
 def cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.action == "run":
+        try:
+            budgets(args)
+        except RuntimeError as exc:
+            parser.error(str(exc))
     if args.action == "run" and args.share_check and not args.check:
         parser.error("--share-check requires --check")
     if args.action == "run" and not (

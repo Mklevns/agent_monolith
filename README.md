@@ -211,3 +211,5 @@ agent-harness apply "$ATTEMPT" --repo "$REPO"
 ```
 
 Use `agent-harness rebuild-image [--state-dir DIR] [--json]` after host toolchain upgrades, or add `--rebuild-image` to a run. A mismatched rootfs pin leaves the previous archive intact. Progress goes to stderr on terminals. Override with `--verbose` or `--quiet`. Only use `--share-check` with a check command safe to reveal to the model. Independent verification still runs separately.
+
+Production budgets default to `--ctx 32768 --max-requests 30 --timeout 1200 --max-tokens 2048 --threads 8`. Run `agent-harness run --help` for ranges. The context must accommodate generation, tool results and framing. Strict suites retain their fixed budgets.

@@ -78,6 +78,31 @@ def check_pins(actual: Record, pins: Record) -> None:
         ensure(actual.get(key) == value, "pin mismatch: " + key)
 
 
+LIMITS = {
+    "ctx": (4096, 131072, CTX),
+    "max_requests": (1, 200, MAX_REQUESTS),
+    "timeout": (30, 7200, SECONDS),
+    "max_tokens": (256, 8192, GENERATE),
+    "threads": (1, 128, 8),
+}
+
+
+def budgets(args):
+    values = {}
+    for key, (low, high, default) in LIMITS.items():
+        value = getattr(args, key, default)
+        ensure(
+            type(value) is int and low <= value <= high,
+            f"--{key.replace('_', '-')} must be {low}..{high}",
+        )
+        values[key] = value
+    ensure(
+        values["ctx"] > values["max_tokens"] + MARGIN + RESULT + 512,
+        "context too small for generation and reserves",
+    )
+    return values
+
+
 def production_options(args):
     devices = getattr(args, "gpus", None)
     ids = [] if devices is None else devices.split(",")
@@ -92,6 +117,7 @@ def production_options(args):
         "use a trusted driver outside the target checkout",
     )
     return dict(
+        **budgets(args),
         routes=str(routes),
         devices=devices,
         split=len(ids),
@@ -202,6 +228,8 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
         ensure(benchmark_image is None, "benchmark image requires strict qualification")
         options = production
     routes = Path(options["routes"])
+    ctx = options.get("ctx", CTX)
+    threads = options.get("threads", 8)
     schema = (json.dumps(TOOLS, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
     actual: Record = dict(schema_sha256=sha(schema), driver_sha256=digest(routes))
     pins = options["pins"]
@@ -226,7 +254,7 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     if strict:
         actual.update(qualify(gpu_memory()))
     else:
-        actual.update(production=options)
+        actual.update(production=options, threads=threads, ctx=ctx)
     return dict(
         **actual,
         model_identity=identity,
@@ -234,18 +262,20 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
         image_id=image,
         system_sha256=sha(SYSTEM.encode()),
         schema_version=VERSION,
-        context=CTX,
+        context=ctx,
         slots=1,
         seed=42,
         temperature=0,
         cache="fresh process per attempt",
-        max_requests=MAX_REQUESTS,
-        seconds=SECONDS,
-        generate=GENERATE,
+        max_requests=options.get("max_requests", MAX_REQUESTS),
+        seconds=options.get("timeout", SECONDS),
+        generate=options.get("max_tokens", GENERATE),
         margin=MARGIN,
         result_reserve=RESULT,
         model=model.name,
-        flags=flags_for(model, CTX, True, routes=routes, split=options["split"])[1:],
+        flags=flags_for(model, ctx, True, routes=routes, split=options["split"], threads=threads)[
+            1:
+        ],
     )
 
 
@@ -260,12 +290,14 @@ def fresh_model(root, tag, model, deadline, profile):
     ensure(file_identity(model) == profile["model_identity"], "model changed during suite")
     if not options:
         before = gpu_memory()
+    ctx = profile["context"] if options else CTX
     with launch(
         root,
         tag,
         model,
-        CTX,
+        ctx,
         True,
+        threads=profile.get("threads", 8) if options else 8,
         routes=routes,
         deadline=deadline,
         split=options["split"] if options else 2,
@@ -275,12 +307,14 @@ def fresh_model(root, tag, model, deadline, profile):
             props = driver("props", {})
             ensure(driver.flags == profile["flags"], "launch flags changed")
             ensure(
-                props["total_slots"] == 1 and props["default_generation_settings"]["n_ctx"] == CTX,
+                props["total_slots"] == 1 and props["default_generation_settings"]["n_ctx"] == ctx,
                 "wrong slot configuration",
             )
             ensure(Path(props["model_path"]).resolve() == model.resolve(), "wrong loaded model")
-            empty = driver("count", request([user("")], GENERATE))["input_tokens"]
-            ensure(type(empty) is int and 0 < empty < CTX, "invalid prompt overhead")
+            empty = driver("count", request([user("")], profile.get("generate", GENERATE)))[
+                "input_tokens"
+            ]
+            ensure(type(empty) is int and 0 < empty < ctx, "invalid prompt overhead")
             observed = dict(
                 template_sha256=sha(props["chat_template"].encode()),
                 build=props.get("build_info"),
@@ -303,7 +337,7 @@ def one(root, tag, runner, model, base, task, config, **options):
     config = dict(config, initial=manifest(base), require_teardown=True)
     out = root / tag
     start = time.monotonic()
-    deadline = start + SECONDS
+    deadline = start + (config.get("seconds", SECONDS) if "production" in config else SECONDS)
     report = report_for(out)
     try:
         with fresh_model(root, tag, model, deadline, config) as driver:

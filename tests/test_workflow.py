@@ -146,3 +146,42 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(out.getvalue().splitlines()), 1)
         self.assertEqual(json.loads(out.getvalue())["requests"], 2)
         self.assertEqual(str(model.requests[1]["messages"]).count("private check"), 1)
+
+    def test_budgets(self):
+        import json
+
+        from test_phase3 import BASE, CFG, Grader, call
+
+        from agent_harness import agent, driver, runtime
+
+        args = SimpleNamespace(
+            ctx=8192, max_tokens=512, threads=3, max_requests=1, timeout=45, repo=self.repo
+        )
+        options = runtime.production_options(args)
+        flags = driver.flags_for(Path("x"), options["ctx"], False, threads=options["threads"])
+        self.assertEqual(
+            (flags[flags.index("-t") + 1], flags[flags.index("-c") + 1]), ("3", "8192")
+        )
+        cfg = dict(CFG, production=options, context=8192, generate=512, max_requests=1, seconds=45)
+
+        def model(op, body):
+            if op == "tokenize":
+                return {"tokens": []}
+            self.assertEqual(body["max_tokens"], 512)
+            if op == "count":
+                return dict(input_tokens=850)
+            return dict(choices=[call(1)], usage=dict(prompt_tokens=850, completion_tokens=5))
+
+        report = agent.attempt(self.root, Grader(), model, BASE, "task", cfg)
+        self.assertEqual(report["requests"], 1)
+        self.assertEqual(report["status"], "budget_exhausted")
+        self.assertEqual(json.loads((self.root / "manifest.json").read_text())["config"], cfg)
+        for key, value in (
+            ("ctx", 2048),
+            ("max_tokens", 8192),
+            ("timeout", 29),
+            ("threads", 129),
+            ("max_requests", 0),
+        ):
+            with patch.object(args, key, value), self.assertRaises(RuntimeError):
+                runtime.production_options(args)
