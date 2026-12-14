@@ -13,6 +13,8 @@ from test_phase3 import BASE, CFG, DONE, NAME, call, edit
 
 from agent_harness import inside
 from agent_harness.benchmarks.phase2 import choice
+from agent_harness.benchmarks.pins import ROOTFS_HELPERS
+from agent_harness.runtime import helper_digests
 from agent_harness.tools import Session
 
 MIXED = "printf 'fn main() {}' > probe.rs; printf '\\377' > blob.bin; cat mine.rs"
@@ -133,8 +135,7 @@ class Shell(unittest.TestCase):
         row = dispatch(s, 2, "bash", command=MIXED)
         self.assertEqual(row["status"], "ok", row)
         self.assertIn("scratch content", row["content"])
-        self.assertIn("Not kept after this command", row["content"])
-        self.assertIn("blob.bin", row["content"])
+        self.assertNotIn("could not all be kept", row["content"])
         self.assertEqual(set(s.scratch), {"mine.rs", "probe.rs"})
         self.assertEqual(s.tree, tree)
         self.assertIn("fn main", dispatch(s, 3, "read_file", path="probe.rs")["content"])
@@ -144,6 +145,125 @@ class Shell(unittest.TestCase):
         row = dispatch(s, 1, "bash", command=STRAY)
         self.assertEqual((row["status"], row["exit_code"]), ("nonzero_exit", 125))
         self.assertEqual(s.scratch, {"out": [False, "done"]})
+
+
+BUILD = (
+    "mkdir -p target/debug && printf '#!/bin/sh\\necho built\\n' > target/debug/app && "
+    "chmod +x target/debug/app && printf '\\377\\001' > loose.bin"
+)
+CHECK = "ls target/debug loose.bin && test -x target/debug/app && od -An -c loose.bin"
+RELOCK = "printf changed > lock; echo tests passed; mkdir -p target; printf out > target/x"
+LINKED = "ln -s a link; mkdir -p target; printf kept > target/y"
+
+
+class Carry(unittest.TestCase):
+    """Build output and binaries survive from one shell command to the next."""
+
+    def session(self, **kw):
+        self.tree = {"a": [False, "x\n"], "lock": [False, "v1\n"]}
+        return Session(FixtureRunner(), self.tree, {"a", "lock"}, editable={"a"}, **kw)
+
+    def test_build_output_and_binaries_persist(self):
+        s = self.session(scratch=True)
+        self.assertEqual(dispatch(s, 1, "bash", command=BUILD)["status"], "ok")
+        self.assertTrue(s.carry)
+        row = dispatch(s, 2, "bash", command=CHECK)
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("app", row["content"])
+        self.assertIn("377 001", row["content"])
+        self.assertEqual(s.tree, self.tree)
+        self.assertEqual(s.scratch, {})
+        listing = dispatch(s, 3, "bash", command="ls")["content"].split()
+        self.assertEqual(sorted(listing), ["a", "lock", "loose.bin", "target"])
+
+    def test_strict_sessions_carry_nothing(self):
+        s = self.session()
+        self.assertIsNone(s.carry)
+        self.assertEqual(dispatch(s, 1, "bash", command=BUILD)["error_code"], "invalid_tree")
+        self.assertEqual(dispatch(s, 2, "bash", command="ls")["content"].split(), ["a", "lock"])
+
+    def test_read_only_files_are_put_back_and_the_rest_is_kept(self):
+        s = self.session(scratch=True)
+        row = dispatch(s, 1, "bash", command=RELOCK)
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("tests passed", row["content"])
+        self.assertIn("put back as they were: lock.", row["content"])
+        self.assertEqual(s.tree, self.tree)
+        self.assertEqual(
+            dispatch(s, 2, "bash", command="cat target/x; cat lock")["content"], "outv1\n"
+        )
+
+    def test_build_output_survives_a_discarded_command(self):
+        s = self.session(scratch=True)
+        row = dispatch(s, 1, "bash", command=LINKED)
+        self.assertEqual(row["error_code"], "invalid_tree")
+        self.assertEqual(dispatch(s, 2, "bash", command="cat target/y")["content"], "kept")
+
+    def test_close_drops_the_archive(self):
+        s = self.session(scratch=True)
+        dispatch(s, 1, "bash", command=BUILD)
+        s.close()
+        self.assertEqual(s.carry, b"")
+
+
+class CarryHelper(unittest.TestCase):
+    def run_helper(self, root, action, data):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", inside.__file__, action],
+            cwd=root,
+            input=data,
+            capture_output=True,
+            check=True,
+        )
+
+    def test_round_trip_skips_links_and_never_replaces_seeded_files(self):
+        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+            Path(src, "a").write_text("approved")
+            Path(src, "target").mkdir()
+            Path(src, "target/bin").write_bytes(b"\xff\x00bin")
+            Path(src, "target/bin").chmod(0o755)
+            Path(src, "seeded").write_text("old carry copy")
+            Path(src, "link").symlink_to("a")
+            out = self.run_helper(src, "carry_out", b'["a"]')
+            self.assertEqual(json.loads(out.stderr), {"files": 2, "bytes": 19, "skipped": 0})
+            Path(dst, "seeded").write_text("fresh seed")
+            done = self.run_helper(dst, "carry_in", out.stdout)
+            self.assertEqual(json.loads(done.stdout), {"files": 1})
+            self.assertEqual(Path(dst, "target/bin").read_bytes(), b"\xff\x00bin")
+            self.assertTrue(Path(dst, "target/bin").stat().st_mode & 0o100)
+            self.assertEqual(Path(dst, "seeded").read_text(), "fresh seed")
+            self.assertFalse(Path(dst, "a").exists() or Path(dst, "link").exists())
+
+    def test_restore_refuses_paths_outside_the_workspace(self):
+        import io
+        import tarfile
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for name in ("../escape", "/abs", "ok/file"):
+                info = tarfile.TarInfo(name)
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            link = tarfile.TarInfo("sym")
+            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(link)
+        with tempfile.TemporaryDirectory() as outer:
+            work = Path(outer, "work")
+            work.mkdir()
+            done = self.run_helper(work, "carry_in", buf.getvalue())
+            self.assertEqual(json.loads(done.stdout), {"files": 1})
+            self.assertEqual(sorted(p.name for p in Path(outer).iterdir()), ["work"])
+            self.assertEqual(
+                sorted(str(p.relative_to(work)) for p in work.rglob("*")), ["ok", "ok/file"]
+            )
+            self.assertFalse(Path("/abs").exists())
+
+
+class RootfsPin(unittest.TestCase):
+    def test_pinned_rootfs_was_built_from_the_current_helpers(self):
+        # If this fails, rebuild the rootfs (python3 -m agent_harness phase2) and update
+        # PIN["rootfs_sha256"] and ROOTFS_HELPERS in agent_harness/benchmarks/pins.py.
+        self.assertEqual(helper_digests(), ROOTFS_HELPERS)
 
 
 class Attempt(unittest.TestCase):

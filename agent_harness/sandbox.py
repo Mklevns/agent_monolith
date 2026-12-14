@@ -167,6 +167,46 @@ def unapproved_names(report: dict) -> tuple[tuple[str, ...], int]:
 
 
 SCRATCH_FILES, SCRATCH_BYTES = 32, 262144
+# Opaque archive of build output carried between shell commands. The helper bounds the
+# payload at 48 MiB. The extra room is tar framing.
+CARRY_LIMIT = 64 * 1024**2
+
+
+def carry_out(runner, name: str, exclude: Collection[str]) -> tuple[bytes, Record]:
+    """Fetch the workspace files the host does not hold as text, as an opaque tar."""
+    blob = bytearray()
+    over = False
+
+    def sink(chunk: bytes) -> None:
+        nonlocal over
+        if len(blob) + len(chunk) > CARRY_LIMIT:
+            over = True
+        else:
+            blob.extend(chunk)
+
+    result = runner.pod(
+        "exec",
+        "-i",
+        name,
+        *HELPER,
+        "carry_out",
+        timeout=60,
+        data=json.dumps(sorted(exclude)).encode(),
+        sink=sink,
+    )
+    if result["timeout"] or result["code"] or over:
+        raise RuntimeError("carry archive unavailable")
+    stats = json.loads(result["stderr"])
+    if type(stats) is not dict or any(
+        type(stats.get(key)) is not int or stats[key] < 0 for key in ("files", "bytes", "skipped")
+    ):
+        raise RuntimeError("invalid carry report")
+    return bytes(blob), {key: stats[key] for key in ("files", "bytes", "skipped")}
+
+
+def carry_in(runner, name: str, blob: bytes) -> None:
+    """Restore a carried archive into a freshly seeded workspace."""
+    checked(runner.pod("exec", "-i", name, *HELPER, "carry_in", timeout=60, data=blob))
 
 
 def scratch_ok(scratch: Tree) -> Tree:
