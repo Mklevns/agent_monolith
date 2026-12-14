@@ -189,22 +189,77 @@ def _squash_blanks(value: str) -> str:
     return "\n".join(re.sub(r"[ \t]+", " ", line).rstrip() for line in lines)
 
 
+_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t"}
+
+
+def _unescape(value: str) -> str:
+    """Undo one level of string-literal escaping: \\\\, \\", \\', \\n and \\t."""
+    return re.sub(r"\\([\\\"'nt])", lambda m: _ESCAPES[m.group(1)], value)
+
+
+def _first_difference(text: str, old: str) -> str:
+    """Point at the first line of old that departs from the file it otherwise lines up with."""
+    want = old.replace("\r\n", "\n").split("\n")
+    have = text.replace("\r\n", "\n").split("\n")
+    base = None
+    # Line old text up with the file by its first line that occurs exactly once there.
+    for index, line in enumerate(want):
+        if not line.strip():
+            continue
+        hits = [i for i, row in enumerate(have) if row.strip() == line.strip()]
+        if len(hits) == 1 and hits[0] >= index:
+            base = hits[0] - index
+            break
+    if base is None:
+        return ""
+    for index, line in enumerate(want):
+        at = base + index
+        if at >= len(have):
+            return f" Your old text runs past the end of the file after line {len(have)}."
+        if line.rstrip() != have[at].rstrip():
+            return (
+                f" Your old text lines up with the file at line {base + 1} but differs at"
+                f" line {at + 1}. The file has {clip_line(have[at])!r}."
+                f" You wrote {clip_line(line)!r}."
+            )
+    return ""
+
+
+def clip_line(line: str, limit: int = 120) -> str:
+    return line if len(line) <= limit else line[:limit] + "..."
+
+
 def mismatch_reason(text: str, old: str) -> str:
     """Name the likely reason an edit's old text missed, when it is a known near miss."""
-    if "\\\\" in old and old.replace("\\\\", "\\") in text:
-        return (
-            " Your old text doubles backslashes (\\\\) where the file has single ones (\\)."
-            " Copy backslashes exactly as read_file shows them."
-        )
     if old.replace("\r\n", "\n") in text.replace("\r\n", "\n"):
         return ""  # Only line endings differ; the CRLF note covers it.
-    squashed = _squash_blanks(old).strip()
-    if squashed and squashed in _squash_blanks(text):
-        return (
-            " Your old text differs from the file only in spaces, tabs or trailing blanks."
-            " Copy the indentation and spacing exactly."
+    squashed_text = _squash_blanks(text)
+    candidates: list[tuple[str, list[str]]] = [(old, [])]
+    unescaped = _unescape(old)
+    if unescaped != old:
+        candidates.append((unescaped, ["escapes"]))
+    for value, causes in candidates:
+        if causes and value in text:
+            break
+        squashed = _squash_blanks(value).strip()
+        if squashed and squashed in squashed_text:
+            causes = [*causes, "blanks"]
+            break
+    else:
+        return _first_difference(text, unescaped) or _first_difference(text, old)
+    parts = []
+    if "escapes" in causes:
+        parts.append(
+            'Your old text is escaped like a string literal (for example \\n, \\" or'
+            " \\\\) where the file has real newlines, quotes and single backslashes."
+            " Pass the text exactly as read_file shows it, without escaping."
         )
-    return ""
+    if "blanks" in causes:
+        parts.append(
+            ("It also differs" if parts else "Your old text differs from the file only")
+            + " in spaces, tabs or trailing blanks. Copy the indentation and spacing exactly."
+        )
+    return " " + " ".join(parts)
 
 
 def expected_tree(tree, tool, args):

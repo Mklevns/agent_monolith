@@ -128,7 +128,7 @@ class MismatchHints(unittest.TestCase):
     def test_doubled_backslashes_are_named(self):
         text = 'PATTERN = re.compile(r"(\\w+)=\\S+")\n'
         content = self.miss(text, 'r"(\\\\w+)=\\\\S+"')
-        self.assertIn("doubles backslashes", content)
+        self.assertIn("escaped like a string literal", content)
 
     def test_whitespace_difference_is_named(self):
         text = "def f():\n\treturn 1  \n"
@@ -142,8 +142,25 @@ class MismatchHints(unittest.TestCase):
 
     def test_unrelated_text_gets_no_reason(self):
         content = self.miss("def f():\n    return 1\n", "def g():")
-        self.assertNotIn("backslashes", content)
+        self.assertNotIn("escaped", content)
+        self.assertNotIn("lines up", content)
         self.assertNotIn("spaces, tabs", content)
+
+    def test_escaped_newlines_and_quotes_with_blank_drift(self):
+        text = 'def f():\n    x = "a"\n    \n    return x\n'
+        content = self.miss(text, 'def f():\\n    x = \\"a\\"\\n\\n    return x')
+        self.assertIn("escaped like a string literal", content)
+        self.assertIn("It also differs in spaces", content)
+
+    def test_typo_points_at_line(self):
+        content = self.miss("a = [1, 2]\nb = 3\nc = 4\n", "a = [1, 2>\nb = 3")
+        self.assertIn("differs at line 1", content)
+        self.assertIn("'a = [1, 2]'", content)
+
+    def test_reordered_lines_point_at_first_departure(self):
+        content = self.miss("x = 1\ny = 2\nz = 3\n", "x = 1\nz = 3")
+        self.assertIn("differs at line 2", content)
+        self.assertIn("'y = 2'", content)
 
 
 class NoThinking(unittest.TestCase):
