@@ -225,6 +225,53 @@ def _first_difference(text: str, old: str) -> str:
     return ""
 
 
+_LINE_NUMBER = re.compile(r"^ *\d+ \| ?")
+
+
+def _strip_line_numbers(value: str) -> str:
+    """Drop read_file's "N | " prefixes when every non-blank line carries one."""
+    lines = value.split("\n")
+    if not all(_LINE_NUMBER.match(line) for line in lines if line.strip()):
+        return value
+    return "\n".join(_LINE_NUMBER.sub("", line, count=1) for line in lines)
+
+
+_REPAIRS = (
+    (_unescape, "undid one level of string escaping"),
+    (_strip_line_numbers, "removed copied read_file line numbers"),
+    (
+        lambda v: _unescape(_strip_line_numbers(v)),
+        "removed copied read_file line numbers and undid string escaping",
+    ),
+)
+
+
+def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
+    """Repair an edit whose old text misses only because it was escaped or line-numbered.
+
+    The repair applies only when the repaired old text occurs exactly once, and the same
+    transformation is applied to the new text. Edits that already match are untouched.
+    """
+    if tool != "edit_file" or args["path"] not in tree:
+        return args, ""
+    text = tree[args["path"]][1]
+    if crlf_only(text):
+        text = text.replace("\r\n", "\n")
+    old = args["old"]
+    if old in text:
+        return args, ""
+    for fix, label in _REPAIRS:
+        repaired = fix(old)
+        if repaired != old and repaired.strip() and text.count(repaired) == 1:
+            note = (
+                f"Your old text did not match, so the harness {label} in both old and new"
+                " before applying the edit. Next time pass text exactly as read_file shows"
+                " it, without escaping or line numbers. "
+            )
+            return {**args, "old": repaired, "new": fix(args["new"])}, note
+    return args, ""
+
+
 def clip_line(line: str, limit: int = 120) -> str:
     return line if len(line) <= limit else line[:limit] + "..."
 
@@ -235,9 +282,13 @@ def mismatch_reason(text: str, old: str) -> str:
         return ""  # Only line endings differ; the CRLF note covers it.
     squashed_text = _squash_blanks(text)
     candidates: list[tuple[str, list[str]]] = [(old, [])]
-    unescaped = _unescape(old)
-    if unescaped != old:
-        candidates.append((unescaped, ["escapes"]))
+    numbered = _strip_line_numbers(old)
+    if numbered != old:
+        candidates.append((numbered, ["numbers"]))
+    unescaped = _unescape(numbered)
+    if unescaped != numbered:
+        causes = ["numbers", "escapes"] if numbered != old else ["escapes"]
+        candidates.append((unescaped, causes))
     for value, causes in candidates:
         if causes and value in text:
             break
@@ -248,6 +299,10 @@ def mismatch_reason(text: str, old: str) -> str:
     else:
         return _first_difference(text, unescaped) or _first_difference(text, old)
     parts = []
+    if "numbers" in causes:
+        parts.append(
+            "Your old text includes the 'N | ' line numbers from read_file output; leave them out."
+        )
     if "escapes" in causes:
         parts.append(
             'Your old text is escaped like a string literal (for example \\n, \\" or'
@@ -404,8 +459,14 @@ class Session:
                     and not self.is_scratch(args["path"])
                 ):
                     raise Reject("protected_path", "This file is read-only.")
+                note = ""
+                if tool == "edit_file":
+                    target = self.scratch if self.is_scratch(args["path"]) else self._tree
+                    args, note = repair_edit(target or {}, tool, args)
                 with self.logs.transaction():
                     row, candidate = self.execute(tool, args)
+                    if note and row.get("status") == "ok":
+                        row = dict(row, content=note + str(row.get("content") or ""))
                     if any(
                         candidate.get(path) != self._tree.get(path)
                         for path in self.allowed - self.editable

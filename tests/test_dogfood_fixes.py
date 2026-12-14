@@ -126,7 +126,8 @@ class MismatchHints(unittest.TestCase):
         return row["content"]
 
     def test_doubled_backslashes_are_named(self):
-        text = 'PATTERN = re.compile(r"(\\w+)=\\S+")\n'
+        # Two copies make the repair ambiguous, so the model gets the hint instead.
+        text = 'P = re.compile(r"(\\w+)=\\S+")\nQ = re.compile(r"(\\w+)=\\S+")\n'
         content = self.miss(text, 'r"(\\\\w+)=\\\\S+"')
         self.assertIn("escaped like a string literal", content)
 
@@ -161,6 +162,52 @@ class MismatchHints(unittest.TestCase):
         content = self.miss("x = 1\ny = 2\nz = 3\n", "x = 1\nz = 3")
         self.assertIn("differs at line 2", content)
         self.assertIn("'y = 2'", content)
+
+
+class Repairs(unittest.TestCase):
+    def edit(self, text, old, new):
+        s = Session(FixtureRunner(), {"m.py": [False, text]}, {"m.py"})
+        row = dispatch(s, 1, "edit_file", path="m.py", old=old, new=new)
+        return row, s.tree["m.py"][1]
+
+    def test_escaped_quotes_are_repaired(self):
+        text = 'def f():\n    """Doc."""\n    return 1\n'
+        row, after = self.edit(text, '\\"\\"\\"Doc.\\"\\"\\"', '\\"\\"\\"Better.\\"\\"\\"')
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("undid one level of string escaping", row["content"])
+        self.assertEqual(after, text.replace("Doc.", "Better."))
+
+    def test_escaped_newlines_are_repaired(self):
+        text = "a = 1\nb = 2\n"
+        row, after = self.edit(text, "a = 1\\nb = 2", "a = 1\\nb = 3")
+        self.assertEqual(row["status"], "ok", row)
+        self.assertEqual(after, "a = 1\nb = 3\n")
+
+    def test_line_numbers_are_repaired(self):
+        text = "x = 1\ny = 2\nz = 3\n"
+        row, after = self.edit(text, "2 | y = 2\n3 | z = 3", "y = 20\nz = 3")
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("line numbers", row["content"])
+        self.assertEqual(after, "x = 1\ny = 20\nz = 3\n")
+
+    def test_ambiguous_repair_is_refused(self):
+        text = 'a = "x"\nb = "x"\n'
+        row, after = self.edit(text, '\\"x\\"', '"y"')
+        self.assertEqual(row["error_code"], "no_match")
+        self.assertEqual(after, text)
+
+    def test_matching_edit_is_untouched(self):
+        text = 's = "a\\nb"\n'
+        row, after = self.edit(text, '"a\\nb"', '"a\\tb"')
+        self.assertEqual(row["status"], "ok", row)
+        self.assertNotIn("harness", row["content"])
+        self.assertEqual(after, 's = "a\\tb"\n')
+
+    def test_repair_on_crlf_file(self):
+        text = "a = 1\r\nb = 2\r\n"
+        row, after = self.edit(text, "a = 1\\nb = 2", "a = 1\\nb = 5")
+        self.assertEqual(row["status"], "ok", row)
+        self.assertEqual(after, "a = 1\r\nb = 5\r\n")
 
 
 class NoThinking(unittest.TestCase):
