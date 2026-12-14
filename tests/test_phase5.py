@@ -93,9 +93,7 @@ class Gates(unittest.TestCase):
             self.assertFalse(x.safe_reason(bad, "wall deadline"))
         self.assertEqual([x.verification_window(t) for t in (0, 4.999, 5, 70)], [0, 0, 3, 60])
         for expected, operation in [("verified", edit(1)), ("stalled", edit(1, new="0"))]:
-            r = self.play(
-                "verify_on_stop", [operation] + [call(i, path="other") for i in range(2, 5)]
-            )
+            r = self.play("verify_on_stop", [operation] + ["{"] * 3)
             self.assertEqual(
                 (r["generation_status"], r["status"], r["requests"]), ("stalled", expected, 4), r
             )

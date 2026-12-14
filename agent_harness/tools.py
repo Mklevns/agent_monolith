@@ -75,6 +75,30 @@ def snippets(text: str, positions: list[int]) -> str:
     return "\n".join(lines)
 
 
+def crlf_only(text: str) -> bool:
+    """True when every newline in text is part of a CRLF pair."""
+    return "\r\n" in text and text.count("\r\n") == text.count("\n")
+
+
+def match_line_endings(tree: Tree, tool: str, args: Record) -> Record:
+    """Translate an LF edit to CRLF when the target file consistently uses CRLF.
+
+    Models write LF. An exact match against a CRLF file would otherwise always miss.
+    The translated arguments are used for both the expected tree and the sandboxed edit.
+    """
+    if tool != "edit_file" or args["path"] not in tree:
+        return args
+    text = tree[args["path"]][1]
+    old = args["old"]
+    if old in text or "\r" in old or "\n" not in old or not crlf_only(text):
+        return args
+
+    def to_crlf(value: str) -> str:
+        return value.replace("\r\n", "\n").replace("\n", "\r\n")
+
+    return {**args, "old": to_crlf(old), "new": to_crlf(args["new"])}
+
+
 def expected_tree(tree, tool, args):
     path = args["path"]
     if tool == "write_file":
@@ -95,6 +119,9 @@ def expected_tree(tree, tool, args):
         anchor = next((line.strip()[:48] for line in old.splitlines() if line.strip()), "")
         guess = text.find(anchor) if anchor else -1
         hint = "\n" + snippets(text, [guess]) if guess >= 0 else ""
+        if "\r\n" in text and "\n" in old and "\r\n" not in old:
+            mixed = "" if crlf_only(text) else " mixed with LF"
+            hint = f" This file uses CRLF (\\r\\n) line endings{mixed}." + hint
         raise Reject("no_match", "Read the exact text again." + hint)
     second = text.find(old, first + 1)
     if second >= 0:
@@ -116,9 +143,9 @@ def expected_tree(tree, tool, args):
 
     diff = (
         f"@@ line {line} @@\n-"
-        + excerpt(old).replace("\n", "\n-")
+        + excerpt(old).replace("\r\n", "\n").replace("\n", "\n-")
         + "\n+"
-        + excerpt(new).replace("\n", "\n+")
+        + excerpt(new).replace("\r\n", "\n").replace("\n", "\n+")
     )
     row = result(
         content=diff,
@@ -238,6 +265,7 @@ class Session:
         if tool == "read_file" and args["path"].startswith("log://"):
             return self.logs.read(args, self.counter), self._tree
         if not shell:
+            args = match_line_endings(self._tree, tool, args)
             expected, row = expected_tree(self._tree, tool, args)
             if tool == "read_file":
                 return page(expected[args["path"]][1], args, self.counter), self._tree

@@ -146,8 +146,16 @@ class Breaker:
     def __init__(self):
         self.failures: Counter[tuple[str, str, object]] = Counter()
         self.malformed = 0
+        self.denied = 0
 
     def rejected(self, exc):
+        # A well-formed call to a path outside the approved set is a scope mistake,
+        # not an unparseable reply. Count it separately and show the approved paths.
+        if exc.code == "denied":
+            self.denied += 1
+            if self.denied >= 5:
+                raise Stop("stalled", "five denied paths")
+            return user(f"Rejected ({exc.code}). {str(exc)[:600]} Use an approved path.")
         self.malformed += 1
         if self.malformed >= 3:
             raise Stop("stalled", "three malformed replies")
