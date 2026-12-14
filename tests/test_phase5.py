@@ -12,7 +12,7 @@ from agent_harness import interventions as x
 from agent_harness.benchmarks import benchmark as b
 from agent_harness.benchmarks import phase5 as p
 from agent_harness.benchmarks.phase2 import choice
-from agent_harness.benchmarks.replay5 import DIAG, OLD, historical
+from agent_harness.benchmarks.replay5 import DIAG, OLD, historical, matches_archive
 from agent_harness.output import fits, result
 
 
@@ -54,6 +54,14 @@ class Gates(unittest.TestCase):
                 s["trials"][1] = s["trials"][0]
             with patch.object(p, "load", return_value=spec), self.assertRaises(RuntimeError):
                 p.schedule()
+
+    def test_archive_rate_compatibility(self):
+        current = dict(verified=2, wall_s=120, solves_per_hour=72, attempts=["a", "b"])
+        legacy = dict(current, solves_per_hour=60)
+        self.assertTrue(matches_archive(current, current))
+        self.assertTrue(matches_archive(current, legacy))
+        self.assertFalse(matches_archive(current, dict(legacy, solves_per_hour=61)))
+        self.assertFalse(matches_archive(current, dict(legacy, attempts=["a", "c"])))
 
     @unittest.skipIf(
         not OLD.exists() and not DIAG.exists(), "private Phase 4 replay archive unavailable"
