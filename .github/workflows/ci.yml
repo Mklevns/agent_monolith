@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install "ruff>=0.9" "mypy>=1.14"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.x"]
+    env:
+      # Matches the qualified host. The fixture controls call /usr/bin/rustc directly.
+      RUST_VERSION: "1.100.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install pinned rustc at /usr/bin
+        run: |
+          tmp="$(mktemp -d)"
+          curl --proto '=https' --tlsv1.2 -sSLf \
+            "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar xzf - -C "$tmp" --strip-components=1 --exclude=rust-docs
+          sudo "$tmp/install.sh" --prefix=/usr --without=rust-docs
+          rm -rf "$tmp"
+          /usr/bin/rustc -V
+      - name: Git identity for fixture repositories
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@localhost
+      - name: Harness tests (no GPU, no model calls)
+        run: python3 -B -m unittest discover -s tests
+      - name: Console tests
+        run: python3 -B -m unittest discover -s console
