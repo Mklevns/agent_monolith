@@ -173,7 +173,7 @@ class Gates(unittest.TestCase):
 
         runner = FixtureRunner()
         runner.benchmark_scope = True
-        stray = "printf done > out && exit 125"
+        stray = "ln -s missing dangling; exit 125"  # a link cannot be saved
         model = Model([json.loads(choice(i, "bash", command=stray)) for i in (1, 2, 3)] + [DONE])
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "discard"

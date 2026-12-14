@@ -31,6 +31,8 @@ class HttpDriver:
     def __init__(self, endpoint, *, deadline=None):
         self.host, self.port = address(endpoint)
         self.deadline = deadline
+        # Markup tokens of the served model, when its file is readable here.
+        self.special_tokens: tuple[str, ...] | None = None
         self.cancelled = False
         self.active: socket.socket | None = None
 

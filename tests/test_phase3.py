@@ -382,7 +382,7 @@ class Gates(unittest.TestCase):
             check=check,
         )
         profile = dict(source_revision=runtime.source_hash())
-        stray = "printf done > out && exit 125"
+        stray = "ln -s missing dangling; exit 125"  # a link cannot be saved
         # The run continues after a discarded shell snapshot and stops on the third.
         driver = Model(
             [edit(1), *(json.loads(choice(i, "bash", command=stray)) for i in (2, 3, 4))]

@@ -7,8 +7,8 @@ import time
 from collections.abc import Callable, Collection
 
 from .common import Clock, Record, Tree
-from .output import Capture, Logs, clip, fits, page, result, wire
-from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace
+from .output import Capture, Logs, clip, fits, limits, page, result, wire
+from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace, scratch_ok
 from .schema import SPECS, Reject, decode, parse
 from .snapshot import MAX_FILES, path_ok, validate
 
@@ -23,9 +23,15 @@ def invoke(
     capture: Capture | None,
     deadline: float | None,
     clock: Clock = time.monotonic,
+    scratch: Tree | None = None,
 ) -> tuple[Record, Tree]:
-    """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host."""
-    with runner.container(timeout, "/host-secret", seed_tree=tree) as name:
+    """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host.
+
+    With scratch (shell only), the session's scratch files are seeded beside the tree and
+    the files the command leaves outside the approved set come back in execution["scratch"]
+    instead of invalidating the snapshot."""
+    seed = tree if scratch is None else {**tree, **scratch}
+    with runner.container(timeout, "/host-secret", seed_tree=seed) as name:
         shell = tool == "bash"
         if shell != (capture is not None):
             raise ValueError("only shell commands require framed capture")
@@ -52,7 +58,11 @@ def invoke(
         if capture is not None and (capture.exit is None or capture.buffer):
             raise RuntimeError("missing shell exit frame")
         try:
-            candidate = collect_workspace(runner, name, allowed)
+            if scratch is None:
+                candidate = collect_workspace(runner, name, allowed)
+            else:
+                candidate, kept, dropped, more = collect_workspace(runner, name, allowed, True)
+                execution.update(scratch=kept, dropped=(dropped, more))
         except InvalidSnapshot as invalid:
             if not shell:
                 raise
@@ -220,6 +230,7 @@ class Session:
         editable: Collection[str] | None = None,
         clock: Clock = time.monotonic,
         special: Collection[str] | None = None,
+        scratch: bool = False,
     ) -> None:
         self.sandbox_file_ops = sandbox_file_ops
         self.runner = runner
@@ -234,6 +245,8 @@ class Session:
         self._tree = copy.deepcopy(validate(tree, self.allowed))
         self.counter = counter
         self.special = tuple(special) if special else None
+        # Session-only files outside the approved set. None when the feature is off.
+        self.scratch: Tree | None = {} if scratch else None
         self.deadline = deadline
         self.clock = clock
         self.logs = logs if logs is not None else Logs()
@@ -266,12 +279,14 @@ class Session:
                     self.allowed,
                     notes=self.virtual_notes,
                     specs=self.specs if specs is None else specs,
+                    scratch=self.scratch,
                 )
                 self.seen.add(key)
                 if (
                     tool in ("write_file", "edit_file")
                     and args["path"] not in self.editable
                     and not (self.virtual_notes and args["path"] == ".agent_notes.md")
+                    and not self.is_scratch(args["path"])
                 ):
                     raise Reject("protected_path", "This file is read-only.")
                 with self.logs.transaction():
@@ -300,6 +315,37 @@ class Session:
                 )
             return wire(clip(row, self.counter), self.special)
 
+    def is_scratch(self, path: str) -> bool:
+        """True for a path this session may use as a scratch file."""
+        return self.scratch is not None and path not in self.allowed
+
+    def scratch_op(self, tool: str, args: Record) -> tuple[Record, Tree]:
+        """read_file, write_file or edit_file on a scratch file. Host-side, like any text edit."""
+        assert self.scratch is not None
+        self.command_timeout(args)
+        changed, row = expected_tree(
+            self.scratch, tool, match_line_endings(self.scratch, tool, args)
+        )
+        if tool == "read_file":
+            return page(self.scratch[args["path"]][1], args, self.counter), self._tree
+        try:
+            validate({**self._tree, **changed}, self.allowed | set(changed))
+            scratch_ok(changed)
+        except ValueError:
+            raise Reject(
+                "scratch_limit",
+                "Scratch files are limited to 32 files and 256 KiB of text, and may not "
+                "conflict with approved paths.",
+            ) from None
+        self.scratch = changed
+        if tool == "write_file":
+            row = dict(
+                row,
+                content="Scratch file created. It lasts for this session and is not part "
+                "of your patch. Shell commands can use it.",
+            )
+        return clip(dict(row, scratch=True), self.counter), self._tree
+
     def command_timeout(self, args: Record) -> int:
         timeout = min(600, args.get("timeout_s", 60))
         if self.deadline is not None:
@@ -313,6 +359,8 @@ class Session:
         timeout = self.command_timeout(args)
         if tool == "read_file" and args["path"].startswith("log://"):
             return self.logs.read(args, self.counter), self._tree
+        if not shell and self.is_scratch(args["path"]):
+            return self.scratch_op(tool, args)
         if not shell:
             args = match_line_endings(self._tree, tool, args)
             expected, row = expected_tree(self._tree, tool, args)
@@ -329,7 +377,7 @@ class Session:
                 return clip(
                     dict(row, workspace_changed=expected != self._tree), self.counter
                 ), expected
-        capture = Capture(self.logs, tail_limit=0) if shell else None
+        capture = Capture(self.logs, tail_limit=0, chars=limits(self.counter)[0]) if shell else None
         execution, after = invoke(
             self.runner,
             self._tree,
@@ -340,6 +388,7 @@ class Session:
             capture,
             self.deadline,
             self.clock,
+            scratch=self.scratch if shell else None,
         )
         if capture is not None:
             discard = execution.get("discard")
@@ -360,6 +409,17 @@ class Session:
             )
             if discard is not None:
                 row = discarded(row, *discard)
+            elif "scratch" in execution:
+                self.scratch = execution["scratch"]
+                names, more = execution["dropped"]
+                if names or more:
+                    listed = ", ".join(names) + (f" and {more} more" if more and names else "")
+                    row = dict(
+                        row,
+                        content=row["content"]
+                        + "\nNot kept after this command (outside the approved set, and not small "
+                        "text): " + (listed or f"{more} files") + ".",
+                    )
         elif execution["timeout"]:
             return result(
                 "timeout", "File operation discarded.", effective_timeout_s=execution["limit"]

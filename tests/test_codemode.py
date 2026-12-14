@@ -232,7 +232,7 @@ class Bridge(unittest.TestCase):
         self.assertEqual(len(saved["unconfirmed_checkpoints"]), 1)
 
     def test_escaped_stdout_does_not_crash_session(self):
-        for expr in (r'print("\x1b" * 800)', r'print("\u03c0" * 800)'):
+        for expr in (r'print("\x1b" * 800)', r'print("\u009b" * 800)'):
             row = self.run_script(f"{expr}\nresult = 'ok'")
             self.assertEqual(row["status"], "ok", row)
             self.assertFalse(self.s.closed)

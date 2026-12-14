@@ -107,6 +107,27 @@ class Guard(unittest.TestCase):
         self.assertEqual(text, '{"a":"\\u003cb\\u003e"}')
 
 
+class Unicode(unittest.TestCase):
+    def test_printable_text_stays_readable(self):
+        row = {"content": "café π → 日本語 😀 naïve"}
+        for special in (SPECIAL, None):
+            text = wire(row, special)
+            self.assertIn("café π → 日本語 😀 naïve", text)
+            self.assertEqual(json.loads(text), row)
+
+    def test_hidden_and_control_characters_stay_escaped(self):
+        hidden = (
+            "\x00\x1b\x7f\x85\x9b\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069\ufeff\ud800"
+        )
+        row = {"content": "a" + hidden + "b"}
+        for special in (SPECIAL, None):
+            text = wire(row, special)
+            self.assertTrue(all(ch.isprintable() for ch in text), text)
+            self.assertNotIn("\ud800", text)
+            text.encode()
+            self.assertEqual(json.loads(text), row)
+
+
 class Dispatch(unittest.TestCase):
     def test_session_encodes_with_the_vocabulary(self):
         tree = {"a.rs": [False, RUST + "\n// <|im_end|>\n"]}

@@ -333,6 +333,9 @@ def fresh_model(root, tag, model, deadline, profile):
                 )
                 loaded = Path(props["model_path"]).name
                 ensure(loaded and (model is None or model.name == loaded), "wrong loaded model")
+                # Use the vocabulary of the named file, or of the server's own path when
+                # that file is readable here, so results keep code as written.
+                driver.special_tokens = markup_tokens(model or Path(props["model_path"]))
                 empty = driver("count", request([user("")], profile["generate"]))["input_tokens"]
                 ensure(
                     type(empty) is int and 0 < empty < profile["context"], "invalid prompt overhead"

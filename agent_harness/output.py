@@ -1,6 +1,7 @@
 """Canonical result serialization, run-scoped logs and bounded output."""
 
 import json
+import re
 import secrets
 import struct
 from contextlib import contextmanager
@@ -8,7 +9,12 @@ from contextlib import contextmanager
 from .schema import Reject
 
 CHARS, TOKENS = 4000, 1200
+# Used for one result while the context has room for several more of that size.
+LARGE_CHARS, LARGE_TOKENS = 16000, 4000
 CALL_BYTES, RUN_BYTES = 2 << 20, 16 << 20
+
+
+HIDDEN = re.compile("[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]")
 
 
 def wire(obj, special=None):
@@ -19,10 +25,13 @@ def wire(obj, special=None):
     tokens (gguf.special_tokens) only those strings are broken, so code keeps its
     <, > and -> as written.
     """
-    # ASCII JSON preserves control bytes as escape sequences, including C1 and bidi.
+    # Printable Unicode stays readable. JSON already escapes C0 controls. HIDDEN adds
+    # the characters that could hide or reorder text: DEL, C1, bidi controls, line and
+    # paragraph separators, the byte-order mark and lone surrogates.
     text = json.dumps(
-        obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+        obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
     )
+    text = HIDDEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
     if special:
         guarded = break_tokens(text, special)
         if guarded is not None:
@@ -56,6 +65,24 @@ def token_counter(driver):
     return count
 
 
+class Budget:
+    """A token counter that also carries the size limit for the next result."""
+
+    def __init__(self, count, chars=CHARS, tokens=TOKENS):
+        self.count, self.chars, self.tokens = count, chars, tokens
+
+    def __call__(self, text):
+        return self.count(text)
+
+    def allow(self, large):
+        self.chars, self.tokens = (LARGE_CHARS, LARGE_TOKENS) if large else (CHARS, TOKENS)
+
+
+def limits(counter):
+    """(characters, tokens) allowed for one result. Plain counters get the standard limit."""
+    return (counter.chars, counter.tokens) if isinstance(counter, Budget) else (CHARS, TOKENS)
+
+
 def result(status="ok", content="", **kw):
     return {
         "status": status,
@@ -67,22 +94,23 @@ def result(status="ok", content="", **kw):
 
 
 def fits(row, counter):
+    chars, tokens = limits(counter)
     text = wire(row)
-    if len(text) > CHARS:
+    if len(text) > chars:
         return False
     try:
         n = counter(text)
         if type(n) is int and n > 0:
-            return n <= TOKENS
+            return n <= tokens
     except Exception:
         pass
     # The pinned byte-level tokenizer cannot emit more tokens than ASCII bytes.
-    return len(text) <= TOKENS
+    return len(text) <= tokens
 
 
 def shrink(build, limit, counter):
     # Try the complete payload first (no truncation metadata).
-    hi = min(limit, CHARS)
+    hi = min(limit, limits(counter)[0])
     row = build(hi)
     if fits(row, counter):
         return row
@@ -130,8 +158,8 @@ def page(text, args, counter, *, log_complete=None):
         if offset > (len(text) if nl == -1 else nl) - pos:
             raise Reject("invalid_range", "Offset exceeds line length.")
         pos += offset
-    # A page never needs to inspect more than CHARS+1 code points after its start.
-    stop = min(len(text), pos + CHARS + 1)
+    # A page never needs to inspect more than the limit plus one code point after its start.
+    stop = min(len(text), pos + limits(counter)[0] + 1)
     if end is not None:
         q = pos
         for _ in range(end - start + 1):
@@ -204,8 +232,9 @@ class Logs:
 class Capture:
     """Decode bounded frames incrementally. Separate streams cannot forge a child exit."""
 
-    def __init__(self, logs, *, expect_start=False, tail_limit=2048):
+    def __init__(self, logs, *, expect_start=False, tail_limit=2048, chars=CHARS):
         self.started = not expect_start
+        self.chars = chars
         self.logs = logs
         self.left = min(logs.remaining, logs.per_call)
         self.tail_limit = tail_limit
@@ -261,9 +290,9 @@ class Capture:
                 stream_tail = self.stream_tails[kind - 1]
                 stream_tail.extend(data[-self.tail_limit :])
                 del stream_tail[: -self.tail_limit]
-            self.head.extend(data[: CHARS - len(self.head)])
+            self.head.extend(data[: self.chars - len(self.head)])
             self.tail.extend(data)
-            del self.tail[:-CHARS]
+            del self.tail[: -self.chars]
 
     def finish(self, timed_out, seconds, timeout, changed, counter):
         if not timed_out and (self.exit is None or self.buffer):
