@@ -1,4 +1,7 @@
+import io
 import json
+import subprocess
+import tarfile
 import time
 import unittest
 from contextlib import chdir
@@ -176,3 +179,42 @@ for line in sys.stdin:
         self.assertLessEqual(count.call_count, 6)
         self.assertLessEqual(len(json.dumps(reduced)), 5000)
         self.assertEqual(reduced[-12:], history[-12:])
+
+    def test_archive_helper_staleness_and_atomic_build(self):
+        archive = self.root / "stale.tar"
+        with tarfile.open(archive, "w") as tar:
+            for name, body in (("opt/inside.py", b"old"), ("opt/tool_helper.py", b"old")):
+                info = tarfile.TarInfo(name)
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+
+        def fake_build(target):
+            with tarfile.open(target, "w") as tar:
+                for name in ("inside.py", "tool_helper.py"):
+                    data = (Path(runtime.__file__).with_name(name)).read_bytes()
+                    info = tarfile.TarInfo("opt/" + name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            return runtime.digest(Path(target))
+
+        with patch.object(runtime, "build", side_effect=fake_build) as builder:
+            runtime.ensure_archive(archive, allow_rebuild=False)
+            builder.assert_not_called()
+            runtime.ensure_archive(archive, allow_rebuild=True)
+            self.assertEqual(builder.call_count, 1)
+            runtime.ensure_archive(archive, allow_rebuild=True)
+            self.assertEqual(builder.call_count, 1)
+
+    def test_driver_broken_pipe_and_terminate_timeout(self):
+        self.script("sys.exit(0)")
+        with self.assertRaisesRegex(RuntimeError, "driver stopped"):
+            with driver.launch(
+                self.root, "broken", self.model, 1, False, routes=self.routes
+            ) as d:
+                time.sleep(0.1)
+                d("props", "x" * 200000)
+        proc = Mock()
+        proc.wait.side_effect = subprocess.TimeoutExpired(["routes"], 1)
+        driver.terminate(proc)
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()

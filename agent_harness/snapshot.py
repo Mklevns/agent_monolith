@@ -219,6 +219,43 @@ def checked_blob(
         raise ValueError("unreadable or linked path: " + name) from exc
 
 
+def head_commit(meta: Path) -> str | None:
+    """Resolve an ordinary files-backend HEAD without reading repository-local Git config."""
+    head = meta / "HEAD"
+    if head.is_symlink():
+        raise ValueError("linked HEAD")
+    if not head.is_file():
+        return None
+    raw = head.read_text(encoding="utf-8").strip()
+    if re.fullmatch("[a-f0-9]{40}", raw):
+        return raw
+    if not raw.startswith("ref: "):
+        return None
+    ref = raw[5:].strip()
+    parts = ref.split("/")
+    if not ref.startswith("refs/") or any(p in ("", ".", "..") for p in parts):
+        return None
+    current = meta
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("linked ref: " + ref)
+    if current.is_file():
+        oid = current.read_text(encoding="utf-8").strip()
+        return oid if re.fullmatch("[a-f0-9]{40}", oid) else None
+    packed = meta / "packed-refs"
+    if packed.is_symlink():
+        raise ValueError("linked packed-refs")
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith(("#", "^")):
+                continue
+            oid, _, name = line.partition(" ")
+            if name == ref and re.fullmatch("[a-f0-9]{40}", oid):
+                return oid
+    return None
+
+
 def snapshot(root: Path, rev: str, approved: Collection[str]) -> Tree:
     """Read an ordinary local Git checkout. Never checkout, run filters or consult its hooks."""
     root = Path(root).resolve()
@@ -238,7 +275,10 @@ def snapshot(root: Path, rev: str, approved: Collection[str]) -> Tree:
         env = {"GIT_OBJECT_DIRECTORY": str(meta / "objects"), "GIT_WORK_TREE": str(root)}
         index = private / ".git/index"
         index.write_bytes((meta / "index").read_bytes())
-        if git(root, "rev-parse", "--verify", "HEAD").strip().decode() != rev:
+        resolved_head = head_commit(meta)
+        if resolved_head is None:
+            resolved_head = git(root, "rev-parse", "--verify", "HEAD").strip().decode()
+        if resolved_head != rev:
             raise ValueError("requested commit must match HEAD")
 
         def query(*args):

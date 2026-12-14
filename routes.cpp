@@ -49,14 +49,16 @@ int main(int argc, char **argv) {
             server_http_req req{{}, {}, "", "", j.at("body").dump(), {}, stop};
             auto r = fn(req);
             if (!r) throw std::runtime_error("empty route response");
+            std::string reply;
             if (r->status < 200 || r->status >= 300)
-                std::cout << json{{"error","route failed"},{"status",r->status}}.dump() << std::endl;
+                reply = json{{"error","route failed"},{"status",r->status}}.dump();
             // Preserve duplicate keys for the strict Python decoder.
             else if (r->data.find_first_of("\r\n") != std::string::npos)
-                std::cout << R"({"error":"multi-line route response"})" << std::endl;
+                reply = R"({"error":"multi-line route response"})";
             else
-                std::cout << r->data << std::endl;
-            r->on_complete();
+                reply = std::move(r->data);
+            if (r->on_complete) r->on_complete();
+            std::cout << reply << std::endl;
         } catch (const std::exception &e) {
             std::cout << json{{"error",e.what()}}.dump() << std::endl;
         }
