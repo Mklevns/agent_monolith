@@ -16,9 +16,26 @@
 <dialog><form id="form"><div class="row"><h2>New run</h2><button type="button" class="icon" data-action="close" aria-label="Close"><i data-icon="close"></i></button></div>
 <label>Repository<select name="repo" required></select></label>
 <label>Task<textarea name="task" rows="4" required placeholder="Describe the change and expected behavior"></textarea></label>
+<div class="picker">
+<label for="pick">Tracked files</label>
+<input id="pick" list="tracked" autocomplete="off" placeholder="Find a file by path">
+<datalist id="tracked"></datalist>
+<div class="pick-actions"><small id="paths" role="status"></small>
+<button type="button" data-action="editable">+ Editable</button>
+<button type="button" data-action="readonly">+ Read-only</button></div>
+</div>
 <label>Editable files<textarea rows="2" name="files" placeholder="One relative path per line"></textarea></label>
 <details><summary>Read-only files and new files</summary><label>Read-only files<textarea rows="2" name="readonly"></textarea></label><label>New files<textarea name="create" rows="2"></textarea></label></details>
 <label>Verification command<input name="check" placeholder="python3 -B -m unittest"></label>
-<p>Runs inside the offline sandbox. Leave blank to export an unverified patch.</p><div id="error" role="alert"></div>
+<p>Runs inside the offline sandbox. Leave blank to export an unverified patch.</p><details id="options"><summary>Runtime and check sharing</summary>
+<label class="share"><input type="checkbox" name="share_check">Share the verification command with the model</label>
+<div class="budgets">
+<label>Requests<input type="number" name="max_requests" min="1" max="200"></label>
+<label>Timeout (seconds)<input type="number" name="timeout" min="30" max="7200"></label>
+<label>Context (tokens)<input type="number" name="ctx" min="4096" max="131072"></label>
+<label>Tokens per reply<input type="number" name="max_tokens" min="256" max="8192"></label>
+<label>CPU threads<input type="number" name="threads" min="1" max="128"></label>
+</div></details>
+<div id="error" role="alert"></div>
 <div class="actions"><button type="button" data-action="close">Cancel</button><button type="submit" class="primary"><i data-icon="play"></i>Start run</button></div></form></dialog>
 <div id="toast" role="status"></div></body></html>

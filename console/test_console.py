@@ -112,6 +112,39 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(server.detail(item)["status"],"integrity_error")
         self.assertFalse(server.detail(item)["patch"])
 
+    def test_launch_options(self):
+        (self.path/"a").touch()
+        server.cfg.update(root=str(self.path), endpoint="http://localhost:8080", timeout=150)
+        server.cfg["repos"]["demo"]=str(self.path)
+        payload=dict(repo="demo", task="edit", files=["a"], readonly=[], create=[],
+                     check="true", share_check=True, max_requests=5, ctx=8192)
+        with patch.object(server,"gpu",return_value=[]), patch.object(server, "active", None), patch.object(server,"git",side_effect=["a"*40,""]), patch.object(
+            server.subprocess,"Popen"
+        ) as proc, patch.object(server.threading,"Thread"):
+            proc.return_value.stderr.readline.return_value="Evidence evidence/M3/42"
+            server.start(payload)
+            args=proc.call_args.args[0]
+            for option in ("--endpoint=http://localhost:8080","--ctx=8192","--timeout=150","--max-requests=5","--share-check"):
+                self.assertIn(option,args)
+            self.assertFalse(any(a.startswith("--threads") for a in args))
+            self.assertEqual(server.summary()["runtime"]["max_requests"],5)
+        for bad in (dict(timeout=0), dict(max_requests=True),dict(ctx=4096,max_tokens=2048),dict(check="")):
+            with self.assertRaises(ValueError):
+                server.start(dict(payload,**bad))
+        with patch.dict(server.cfg,endpoint="https://example.org"):
+            with self.assertRaises(ValueError):
+                server.runtime_options({})
+
+    def test_copy_check_command(self):
+        import shlex
+        repo=str(self.path/"a b'c")
+        server.cfg["repos"]["app"]=repo
+        (self.path/"changes.patch").write_bytes(b"diff")
+        server.save(self.path/"result.json",dict(status="verified",patch_sha256=server.hashlib.sha256(b"diff").hexdigest()))
+        item=dict(id="1",repo="app",path=str(self.path),title="task",started=1)
+        self.assertEqual(shlex.split(server.detail(item)["apply_command"]),
+                         ["agent-harness","apply",str(self.path),"--repo",repo,"--check"])
+
     def test_http_boundaries(self):
         with server.ThreadingHTTPServer(("127.0.0.1",0),server.Handler) as site:
             origin="http://127.0.0.1:"+str(site.server_port)
@@ -122,7 +155,18 @@ class ConsoleTests(unittest.TestCase):
                 try:
                     with opener.open(origin+"/api/state") as res:
                         token=json.load(res)["csrf"]
-                    for req in (http.Request(origin+"/api/state",headers={"Host":"elsewhere"}),
+                    server.cfg["repos"]["my repo"]=str(self.path)
+                    url=origin+"/api/repos/my%20repo/files"
+                    with patch.object(server,"git",side_effect=["a"*40,"z\0.env\0a\0target/b\0x.pem\0","a"*40,"b"*40,"b\0"]) as git:
+                        for expected in (["a","z"],["a","z"],["b"]):
+                            with opener.open(url) as res:
+                                self.assertEqual(json.load(res)["files"],expected)
+                        self.assertEqual(git.call_count,5)
+                    with self.assertRaises(http.HTTPError) as missing:
+                        opener.open(origin+"/api/repos/missing/files")
+                    self.assertEqual(missing.exception.code,404)
+                    missing.exception.close()
+                    for req in (http.Request(url,headers={"Sec-Fetch-Site":"cross-site"}),http.Request(origin+"/api/state",headers={"Host":"elsewhere"}),
                                 http.Request(origin+"/api/start",data=b'{}'),
                                 http.Request(origin+"/api/start",data=b'{}',headers={"Origin":"https://elsewhere","X-Monolith":token})):
                         with self.assertRaises(http.HTTPError) as err:

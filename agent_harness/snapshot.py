@@ -371,3 +371,65 @@ def export(before, after, allowed):
         if read_tree(clean, allowed) != after:
             raise ValueError("independent patch verification failed")
     return patch
+
+
+def resolve_commit(repo, rev):
+    meta = repo.resolve() / ".git"
+    if meta.is_symlink() or not meta.is_dir():
+        raise ValueError("ordinary checkout required")
+    head = head_commit(meta)
+    if not head or not re.fullmatch("[a-f0-9]{40}", head) or rev not in ("HEAD", head):
+        raise ValueError("requested commit must match HEAD")
+    return head
+
+
+def expand_tracked(repo, rev, *, dirs=(), globs=()):
+    from fnmatch import fnmatchcase
+
+    if not dirs and not globs:
+        return []
+    rev = resolve_commit(repo, rev)
+    objects = repo.resolve() / ".git/objects"
+    if objects.is_symlink():
+        raise ValueError("linked object store")
+    with TemporaryDirectory() as td:
+        init(td)
+        raw = git(
+            td, "ls-tree", "-rz", "--name-only", rev, extra={"GIT_OBJECT_DIRECTORY": str(objects)}
+        )
+    safe = []
+    for name in raw.decode().split("\0"):
+        try:
+            path_ok(name)
+        except ValueError:
+            continue
+        safe.append(name)
+    selected = set()
+    for directory, patterns in ((True, dirs), (False, globs)):
+        for pattern in patterns:
+            if directory:
+                prefix = pattern.rstrip("/")
+                if prefix != ".":
+                    path_ok(prefix)
+                matches = [p for p in safe if prefix == "." or p.startswith(prefix + "/")]
+            else:
+                matches = [p for p in safe if fnmatchcase(p, pattern)]
+            if not matches:
+                raise ValueError(f"no approved tracked matches for {pattern!r}")
+            selected.update(matches)
+            if len(selected) > MAX_FILES:
+                raise ValueError("too many files")
+    return sorted(selected)
+
+
+def apply_patch(repo, rev, initial, data, check):
+    root = repo.resolve()
+    if manifest(snapshot(root, rev, set(initial))) != initial:
+        raise ValueError("initial snapshot mismatch")
+    with TemporaryDirectory() as td:
+        init(td)
+        env = {"GIT_DIR": str(Path(td) / ".git"), "GIT_WORK_TREE": str(root)}
+        git(root, "apply", "--check", "--whitespace=nowarn", data=data, extra=env)
+        if not check:
+            resolve_commit(root, rev)
+            git(root, "apply", "--whitespace=nowarn", data=data, extra=env)

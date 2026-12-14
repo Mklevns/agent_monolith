@@ -80,7 +80,7 @@ class Driver:
             print(json.dumps(dict(run=self.name, **row)), file=f)
 
 
-def flags_for(model, ctx, gpu, *, routes=Path("routes"), split=2):
+def flags_for(model, ctx, gpu, *, routes=Path("routes"), split=2, threads=8):
     args = [
         str(routes.resolve()),
         "-m",
@@ -97,7 +97,7 @@ def flags_for(model, ctx, gpu, *, routes=Path("routes"), split=2):
         "--jinja",
         "--no-context-shift",
         "-t",
-        "8",
+        str(threads),
     ]
     if gpu and split > 1:
         args += ["--split-mode", "layer", "--tensor-split", ",".join(["1"] * split)]
@@ -118,9 +118,19 @@ def terminate(proc):
 
 @contextmanager
 def launch(
-    out, name, model, ctx, gpu, *, routes=Path("routes"), split=2, devices=None, deadline=None
+    out,
+    name,
+    model,
+    ctx,
+    gpu,
+    *,
+    routes=Path("routes"),
+    split=2,
+    devices=None,
+    deadline=None,
+    threads=8,
 ):
-    args = flags_for(model, ctx, gpu, routes=routes, split=split)
+    args = flags_for(model, ctx, gpu, routes=routes, split=split, threads=threads)
     env = None if devices is None else dict(os.environ, CUDA_VISIBLE_DEVICES=devices)
     with (out / (name + ".log")).open("w") as log:
         proc = subprocess.Popen(
@@ -132,6 +142,8 @@ def launch(
         try:
             driver = Driver(proc, out, name, deadline=deadline)
             driver.flags = args[1:]
+            if deadline is not None:
+                driver.timeout = max(driver.timeout, deadline - time.monotonic())
             yield driver
             failed = False
         finally:
