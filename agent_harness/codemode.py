@@ -15,6 +15,7 @@ import selectors
 import signal
 import subprocess
 import time
+from typing import Any
 
 from .common import encoded, sha
 from .output import CHARS, clip, fits, result, wire
@@ -90,8 +91,9 @@ def converse(argv, env, timeout, header, handler, *, line_limit=LINE_LIMIT):
         start_new_session=True,
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    os.set_blocking(proc.stdin.fileno(), False)
-    out = dict(done=None, timeout=False, protocol=None, frames=0, stderr="")
+    stdin = proc.stdin
+    os.set_blocking(stdin.fileno(), False)
+    out: dict[str, Any] = dict(done=None, timeout=False, protocol=None, frames=0, stderr="")
     pending, err = bytearray(), bytearray()
     write_buf = bytearray((json.dumps(header) + "\n").encode())
     stdin_registered = False
@@ -134,7 +136,7 @@ def converse(argv, env, timeout, header, handler, *, line_limit=LINE_LIMIT):
                         return
                     write_buf.extend((wire(reply) + "\n").encode())
                     if not stdin_registered:
-                        sel.register(proc.stdin, selectors.EVENT_WRITE, 2)
+                        sel.register(stdin, selectors.EVENT_WRITE, 2)
                         stdin_registered = True
 
             while (

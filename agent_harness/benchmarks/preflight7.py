@@ -13,6 +13,7 @@ schedule. See PHASE7-RUN.md.
 
 import json
 from pathlib import Path
+from typing import Any
 
 from . import benchmark as bench
 from . import preflight6 as p6
@@ -20,7 +21,7 @@ from .preflight6 import canonical, digest, git, require
 
 SCHEDULE = Path("Phase7-Trial-Schedule.json")
 PIN = "18eeb535ea9cde7c9c636c314e0a8cfe87479369564ce4cee9edf71fda36db2c"
-ARMS = {"7A": {"feature": None}, "7B": {"feature": "code_mode"}}
+ARMS: dict[str, dict[str, str | None]] = {"7A": {"feature": None}, "7B": {"feature": "code_mode"}}
 SHAPES = {
     "S1": "search",
     "S2": "search",
@@ -38,7 +39,7 @@ HOST_KEYS = ("rootfs_sha256", "driver_sha256", "grader")
 
 
 def trials():
-    rows = []
+    rows: list[dict[str, Any]] = []
     for r in range(1, ROUNDS + 1):
         for i, key in enumerate(SHAPES):
             arms = ("7A", "7B") if (r + i) % 2 == 0 else ("7B", "7A")
