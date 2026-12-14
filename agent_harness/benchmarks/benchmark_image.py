@@ -1,0 +1,74 @@
+"""Extend the pinned rootfs offline. No installation into the host interpreter."""
+
+import io
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+from ..common import digest, ensure, sha
+from .pins import PIN
+
+ROOT = Path(".m1-cache")
+IMAGE = ROOT / "phase4.tar"
+
+
+def build():
+    base = ROOT / "phase2.tar"
+    ensure(digest(base) == PIN["rootfs_sha256"], "unexpected M3 archive")
+    tmp = IMAGE.with_suffix(".building")
+    shutil.copyfile(base, tmp)
+    cargo = Path("/usr/bin/cargo")
+    deps = subprocess.check_output(
+        ["/usr/bin/ldd", cargo], env={"LC_ALL": "C", "PATH": "/usr/bin"}, text=True
+    )
+    ensure("not found" not in deps, "missing cargo libraries")
+    with tarfile.open(tmp, "a") as tar:
+        names = set(tar.getnames())
+
+        def add(name, data, mode=0o644):
+            ensure(
+                name not in names and ".." not in Path(name).parts and not name.startswith("/"),
+                name,
+            )
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = mode
+            tar.addfile(info, io.BytesIO(data))
+            names.add(name)
+
+        add("usr/bin/cargo", cargo.read_bytes(), 0o755)
+        for dep in sorted(set(re.findall(r"(/[^\s]+) \(0x", deps))):
+            name = dep.lstrip("/")
+            if name.startswith(("lib/", "lib64/")):
+                name = "usr/" + name
+            if name not in names:
+                add(name, Path(dep).read_bytes(), 0o755)
+        site_packages = (
+            subprocess.check_output(
+                [
+                    "/usr/bin/python3",
+                    "-I",
+                    "-c",
+                    "import sysconfig; print(sysconfig.get_path('purelib'))",
+                ],
+                text=True,
+            )
+            .strip()
+            .lstrip("/")
+        )
+        if site_packages.startswith(("lib/", "lib64/")):
+            site_packages = "usr/" + site_packages
+        for line in Path("benchmarks/v1/wheels.sha256").read_text().splitlines():
+            expected, wheel = line.split()
+            data = (ROOT / "m4-wheels" / wheel).read_bytes()
+            ensure(sha(data) == expected, wheel)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for path in sorted(z.namelist()):
+                    if not path.endswith("/"):
+                        add(site_packages + "/" + path, z.read(path))
+    os.replace(tmp, IMAGE)
+    return digest(IMAGE)

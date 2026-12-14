@@ -19,7 +19,7 @@ def metadata(path):
             return data
 
         def number(fmt):
-            return struct.unpack("<"+fmt, take(struct.calcsize("<"+fmt)))[0]
+            return struct.unpack("<" + fmt, take(struct.calcsize("<" + fmt)))[0]
 
         def string(keep=True):
             data = take(number("Q"), keep)
@@ -39,7 +39,7 @@ def metadata(path):
                     for _ in range(n):
                         string(False)
                 else:
-                    take(n*struct.calcsize("<"+formats[kind]), False)
+                    take(n * struct.calcsize("<" + formats[kind]), False)
                 return
             return number(formats[t])
 

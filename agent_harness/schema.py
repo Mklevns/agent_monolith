@@ -1,7 +1,9 @@
 """Versioned function contracts shared by the runtime and model probes."""
+
 import json
 import re
-from .snapshot import path_ok, MAX_BYTES
+
+from .snapshot import MAX_BYTES, path_ok
 
 VERSION = "1.0.0"
 
@@ -9,13 +11,28 @@ VERSION = "1.0.0"
 def schema(name, description, required, optional=()):
     props = {k: {"type": "string"} for k in required}
     props.update({k: {"type": "integer", "minimum": 0 if k == "offset" else 1} for k in optional})
-    return {"type": "function", "function": {"name": name, "description": description,
-            "parameters": {"type": "object", "properties": props,
-                           "required": required, "additionalProperties": False}}}
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
 
 
 TOOLS = [
-    schema("read_file", "Read file or log://ID. Lines start at 1, inclusive. Offset counts characters from 0 in start line.", ["path"], ["start", "end", "offset"]),
+    schema(
+        "read_file",
+        "Read file or log://ID. Lines start at 1, inclusive. Offset counts characters from 0 in start line.",
+        ["path"],
+        ["start", "end", "offset"],
+    ),
     schema("edit_file", "Replace exactly one literal match.", ["path", "old", "new"]),
     schema("write_file", "Create a new text file only.", ["path", "content"]),
     schema("bash", "Run a shell command in the isolated workspace.", ["command"], ["timeout_s"]),
@@ -26,11 +43,19 @@ SPECS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in TO
 # four base tools only through the host bridge, which dispatches them under SPECS.
 INDEX = "\n".join(f"- {t['function']['name']}: {t['function']['description']}" for t in TOOLS)
 CODE_TOOLS = [
-    schema("run_script", "Run a Python 3 script in the isolated sandbox. Call tools as "
-           "tools.read_file(path=...), tools.edit_file(...), tools.write_file(...), tools.bash(command=...). "
-           "Each returns a dict with status and content. Set result to the value you want back.",
-           ["script"], ["timeout_s"]),
-    schema("search_tools", "Return full parameter schemas for tools whose name or description matches query.", ["query"]),
+    schema(
+        "run_script",
+        "Run a Python 3 script in the isolated sandbox. Call tools as "
+        "tools.read_file(path=...), tools.edit_file(...), tools.write_file(...), tools.bash(command=...). "
+        "Each returns a dict with status and content. Set result to the value you want back.",
+        ["script"],
+        ["timeout_s"],
+    ),
+    schema(
+        "search_tools",
+        "Return full parameter schemas for tools whose name or description matches query.",
+        ["query"],
+    ),
 ]
 CODE_SPECS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in CODE_TOOLS}
 
@@ -67,27 +92,33 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
     choice = decode(raw)
     if not isinstance(choice, dict) or choice.get("finish_reason") != "tool_calls":
         raise Reject("incomplete_call", "Finish a single tool call.")
-    if choice.keys() - {"index","finish_reason","message","logprobs"}:
+    if choice.keys() - {"index", "finish_reason", "message", "logprobs"}:
         raise Reject("invalid_envelope", "Unexpected choice fields.")
     if "index" in choice and (type(choice["index"]) is not int or choice["index"] != 0):
         raise Reject("invalid_envelope", "Expected a single choice at index zero.")
     msg = choice.get("message")
     if not isinstance(msg, dict) or msg.get("role") != "assistant":
         raise Reject("invalid_envelope", "Expected an assistant message.")
-    if msg.keys() - {"role","content","tool_calls"} or not isinstance(msg.get("content"),(str,type(None))):
+    if msg.keys() - {"role", "content", "tool_calls"} or not isinstance(
+        msg.get("content"), (str, type(None))
+    ):
         raise Reject("invalid_envelope", "Unexpected assistant fields.")
     if msg.get("content"):
         try:
             msg["content"].encode()
         except UnicodeError:
-            raise Reject("invalid_text","Invalid assistant text.") from None
+            raise Reject("invalid_text", "Invalid assistant text.") from None
     calls = msg.get("tool_calls")
     if not isinstance(calls, list) or len(calls) != 1:
         raise Reject("call_count", "Use exactly one tool.")
     call = calls[0]
-    if (not isinstance(call, dict) or set(call) != {"id", "type", "function"}
-            or call["type"] != "function" or type(call["id"]) is not str
-            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call["id"])):
+    if (
+        not isinstance(call, dict)
+        or set(call) != {"id", "type", "function"}
+        or call["type"] != "function"
+        or type(call["id"]) is not str
+        or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call["id"])
+    ):
         raise Reject("invalid_envelope", "Expected one named function with a call ID.")
     if call["id"] in seen:
         raise Reject("reused_id", "Use a fresh call ID.")
@@ -103,29 +134,29 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
         raise Reject("invalid_fields", "Use only declared fields in one object.")
     for k in spec["required"]:
         if k not in args:
-            raise Reject("missing_field", "Supply "+k+".")
+            raise Reject("missing_field", "Supply " + k + ".")
     for k, value in args.items():
         rule = spec["properties"][k]
         expected = int if rule["type"] == "integer" else str
         if type(value) is not expected:
             raise Reject("invalid_type", f"{k} must be a {rule['type']}.")
-        if expected is int:
-            if not rule["minimum"] <= value <= 2**31-1:
-                raise Reject("invalid_range", "Check "+k+".")
-        else:
+        if type(value) is int:
+            if not rule["minimum"] <= value <= 2**31 - 1:
+                raise Reject("invalid_range", "Check " + k + ".")
+        elif isinstance(value, str):
             try:
                 size = len(value.encode())
             except UnicodeError:
                 raise Reject("invalid_text", "Use valid UTF-8.") from None
             if "\x00" in value or size > (65536 if k in ("command", "script") else MAX_BYTES):
-                raise Reject("invalid_text", "Remove NULs or shorten "+k+".")
+                raise Reject("invalid_text", "Remove NULs or shorten " + k + ".")
     if name in ("bash", "run_script", "search_tools"):
         field = {"bash": "command", "run_script": "script", "search_tools": "query"}[name]
         if not args[field].strip():
-            raise Reject("empty_command", "Supply "+field+".")
+            raise Reject("empty_command", "Supply " + field + ".")
     else:
         path = args["path"]
-        if notes and path==".agent_notes.md":
+        if notes and path == ".agent_notes.md":
             pass
         elif name == "read_file" and path.startswith("log://"):
             if not re.fullmatch("log://[a-f0-9]{32}", path):
@@ -137,7 +168,7 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
                 raise Reject("unsafe_path", "Use an approved relative path.") from None
             if path not in allowed:
                 raise Reject("denied", "Path is outside the approved file set.")
-        if args.get("end", 2**31-1) < args.get("start", 1):
+        if args.get("end", 2**31 - 1) < args.get("start", 1):
             raise Reject("invalid_range", "end must be at least start.")
         if name == "edit_file" and not args["old"]:
             raise Reject("empty_match", "Supply a nonempty literal old string.")

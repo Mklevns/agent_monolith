@@ -23,6 +23,13 @@ LOCK = threading.Lock()
 active = None
 
 
+SKIP_PARTS = {"target", "build", "dist", "__pycache__", ".pytest_cache", ".agent_notes.md"}
+BLOCK_PARTS = {
+    ".git", ".gitattributes", ".gitmodules", ".gitconfig", ".ssh", ".aws",
+    ".netrc", ".gnupg", ".cargo", ".env", "credentials", "id_rsa", "id_ed25519",
+}
+
+
 def read(path, default=None):
     try:
         return json.loads(path.read_text())
@@ -31,9 +38,21 @@ def read(path, default=None):
 
 
 def save(path, data):
-    tmp = path.with_name(secrets.token_hex(16))
-    tmp.write_text(json.dumps(data))
-    tmp.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as stream:
+            stream.write(json.dumps(data))
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def run_sort_key(path):
+    stem = path.stem.removeprefix("run-")
+    return (1, int(stem), path.name) if stem.isdigit() else (0, 0, path.name)
 
 
 def git(repo, *args):
@@ -51,13 +70,18 @@ def configured():
 
 
 def title_for(task):
-    first = re.split(r"[.!?](?:\s|$)", task.strip().splitlines()[0], maxsplit=1)[0]
+    lines = str(task or "").strip().splitlines()
+    if not lines:
+        return "Untitled run"
+    first = re.split(r"[.!?](?:\s|$)", lines[0], maxsplit=1)[0].strip()
+    if not first:
+        return "Untitled run"
     return first if len(first)<=56 else first[:55].rsplit(" ",1)[0]+"…"
 
 
 def history():
-    recent = [read(p) for p in sorted(STATE.glob("run-*.json"),reverse=True)]
-    return [dict(entry,title=title_for(entry["task"])) for entry in recent if entry]+cfg["history"]
+    recent = [read(p) for p in sorted(STATE.glob("run-*.json"),key=run_sort_key,reverse=True)]
+    return [dict(entry,title=title_for(entry.get("task",""))) for entry in recent if entry]+cfg["history"]
 
 
 def detail(item):
@@ -67,7 +91,7 @@ def detail(item):
     config = manifest.get("config",{})
     events = []
     if (path/"events.jsonl").exists():
-        for line in (path/"events.jsonl").read_text().splitlines():
+        for line in (path/"events.jsonl").read_text(errors="replace").splitlines():
             try:
                 events.append(json.loads(line))
             except ValueError:
@@ -148,29 +172,41 @@ def validate_files(names):
     if not isinstance(names,list) or len(names)>512:
         raise ValueError("Invalid file list")
     for name in names:
-        if not isinstance(name,str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*',name) or any(
-              p in ('.','..','.git','.ssh','.aws') or p.startswith('.env') for p in name.split('/')):
+        if not isinstance(name,str) or len(name)>240 or len(name.split("/"))>16:
             raise ValueError("Use approved relative paths without ./ or ../")
+        for part in name.split("/"):
+            low = part.lower()
+            if (not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in (".","..")
+                    or low in BLOCK_PARTS or part in SKIP_PARTS
+                    or low.startswith(".env.") or low.endswith((".key",".pem",".log",".gguf"))):
+                raise ValueError("Use approved relative paths without ./ or ../")
     return names
 
 
 def start(payload):
     global active
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid request payload")
+    name=payload.get("repo")
+    if name not in cfg["repos"]:
+        raise ValueError("Choose a registered repository")
+    repo=Path(cfg["repos"][name])
+    task=payload["task"].strip()
+    check=payload["check"].strip()
+    files=validate_files(payload["files"])
+    other=validate_files(payload["readonly"])
+    created=validate_files(payload["create"])
+    paths=files+other+created
+    if (not task or not (files or other) or not (files or created)
+            or len(set(paths))!=len(paths) or len(paths)>512):
+        raise ValueError("Provide a task and unique file paths, including an existing tracked input and an editable or new file")
+    key=str(time.time_ns())
     with LOCK:
         if active:
             raise ValueError("The single slot is occupied")
-        name=payload.get("repo")
-        if name not in cfg["repos"]:
-            raise ValueError("Choose a registered repository")
-        repo=Path(cfg["repos"][name])
-        task=payload["task"].strip()
-        check=payload["check"].strip()
-        files=validate_files(payload["files"])
-        other=validate_files(payload["readonly"])
-        created=validate_files(payload["create"])
-        paths=files+other+created
-        if not task or not (files or created) or len(set(paths))!=len(paths) or len(paths)>512:
-            raise ValueError("Provide a task and unique file paths, including an editable or new file")
+        active=dict(id=key,proc=None)
+    launched=False
+    try:
         commit=git(repo,"rev-parse","HEAD")
         if git(repo,"status","--porcelain","--untracked-files=all"):
             raise ValueError("Dirty repository. Use a clean checkout.")
@@ -178,16 +214,19 @@ def start(payload):
             raise ValueError("Check file paths against the selected checkout")
         args=[sys.executable,"-B","-m","agent_harness","run","--json","--model",cfg["model"],
               "--repo",str(repo),"--commit",commit,"--task="+task]
+        for opt in ("routes","gpus","pins"):
+            if cfg.get(opt):
+                args.append(f"--{opt}={cfg[opt]}")
         for flag,group in [("--file",files),("--read-only",other),("--create",created)]:
             args.extend(flag+"="+f for f in group)
         if check:
             args.append("--check="+check)
-        key=str(time.time_ns())
         item=dict(id=key,title=title_for(task),started=time.time(),task=task,repo=name,
                   commit=commit,files=files,create=created,check=check,status="running",path=str(STATE/key))
         proc=subprocess.Popen(args,cwd=cfg["root"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               text=True,start_new_session=True,env=dict(os.environ,TMPDIR=str(STATE/"tmp")))
-        active=dict(id=key,proc=proc)
+        with LOCK:
+            active["proc"]=proc
         try:
             first=proc.stderr.readline().strip()
             match=re.fullmatch(r"Evidence evidence/M3/(\d+)",first)
@@ -195,8 +234,14 @@ def start(payload):
                 item["path"]=str(Path(cfg["root"])/"evidence/M3"/match[1]/"attempt")
             save(STATE/("run-"+key+".json"),item)
         finally:
+            launched=True
             threading.Thread(target=finish,args=(proc,item),daemon=True).start()
         return {"id":key}
+    finally:
+        if not launched:
+            with LOCK:
+                if active and active["id"]==key:
+                    active=None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -243,8 +288,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(start(payload))
             if self.path=="/api/stop":
                 with LOCK:
-                    if active and active["id"]==payload["id"] and active["proc"].poll() is None:
-                        active["proc"].send_signal(signal.SIGINT)
+                    proc = active.get("proc") if active and active["id"]==payload["id"] else None
+                    if proc is not None and proc.poll() is None:
+                        proc.send_signal(signal.SIGINT)
                         return self.reply({})
                 raise ValueError("Run already ended")
             if self.path=="/api/dismiss":
@@ -287,9 +333,18 @@ if __name__=="__main__":
         sys.exit()
     cfg=json.loads((STATE/"config.json").read_text())
     def shutdown(*_):
-        if active and active["proc"].poll() is None:
-            active["proc"].send_signal(signal.SIGINT)
-            active["proc"].wait(timeout=25)
+        current = active
+        proc = current.get("proc") if current else None
+        if proc is not None and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         raise SystemExit(0)
     signal.signal(signal.SIGTERM,shutdown)
     ThreadingHTTPServer(("127.0.0.1",PORT),Handler).serve_forever()

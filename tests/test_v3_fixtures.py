@@ -1,11 +1,11 @@
 """Requalify the frozen v3 fixtures locally: base fails as declared, reference passes."""
-import json
-from pathlib import Path
-import unittest
-
-from agent_harness.benchmark import V3, V3_SEALED, case, plan
 
 import importlib.util
+import unittest
+from pathlib import Path
+
+from agent_harness.benchmarks.benchmark import V3, V3_SEALED, case, plan
+
 spec = importlib.util.spec_from_file_location("v3gen", Path("benchmarks/v3/generate.py"))
 gen = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gen)
@@ -17,7 +17,9 @@ class Fixtures(unittest.TestCase):
             with self.subTest(key=key):
                 c = case(key)
                 fixed = {**c["base"], **c["fix"]}
-                self.assertEqual(gen.run({**fixed, **c["hidden"]}, c["command"]), (0, c["expected"], ""))
+                self.assertEqual(
+                    gen.run({**fixed, **c["hidden"]}, c["command"]), (0, c["expected"], "")
+                )
                 code, out, err = gen.run({**c["base"], **c["hidden"]}, c["command"])
                 if c["fail"] == "wrong_output":
                     self.assertEqual((code, err), (0, ""))

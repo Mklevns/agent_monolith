@@ -1,18 +1,20 @@
-from contextlib import chdir, redirect_stdout
-from io import StringIO
 import argparse
 import json
 import os
-from pathlib import Path
 import struct
 import tempfile
 import unittest
+from contextlib import chdir, redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from agent_harness import benchmark, gguf, inside, interventions, journal, sandbox, snapshot
-from agent_harness import phase4, phase5, qualification
-from agent_harness.output import result
 from test_phase2 import FixtureRunner
+
+from agent_harness import gguf, inside, interventions, journal, sandbox, snapshot
+from agent_harness.benchmarks import benchmark, phase4, phase5, qualification
+from agent_harness.benchmarks.phase2 import choice
+from agent_harness.output import Capture, Logs, result
 
 
 class VerificationRunner(FixtureRunner):
@@ -21,18 +23,23 @@ class VerificationRunner(FixtureRunner):
 
 class Correctness(unittest.TestCase):
     def test_public_cli_does_not_require_parent(self):
-        with patch.object(qualification,"load",side_effect=AssertionError), redirect_stdout(StringIO()):
-            for phase in (phase4,phase5):
+        with (
+            patch.object(qualification, "load", side_effect=AssertionError),
+            redirect_stdout(StringIO()),
+        ):
+            for phase in (phase4, phase5):
                 with self.assertRaises(SystemExit) as end:
                     phase.main(["--help"])
-                self.assertEqual(end.exception.code,0)
-                self.assertEqual(phase.main(["plan"]),0)
-            with patch("agent_harness.metrics.audit",return_value={"status":"pass"}):
-                self.assertEqual(phase4.main(["audit","suite"]),0)
-            with patch.object(phase5,"checkcopy"), patch.object(phase5,"details"):
-                self.assertEqual(phase5.main(["audit","--suite","suite"]),0)
-            path=Path(__file__)
-            self.assertEqual(qualification.resolve_model(path,argparse.ArgumentParser()),path.resolve())
+                self.assertEqual(end.exception.code, 0)
+                self.assertEqual(phase.main(["plan"]), 0)
+            with patch("agent_harness.benchmarks.metrics.audit", return_value={"status": "pass"}):
+                self.assertEqual(phase4.main(["audit", "suite"]), 0)
+            with patch.object(phase5, "checkcopy"), patch.object(phase5, "details"):
+                self.assertEqual(phase5.main(["audit", "--suite", "suite"]), 0)
+            path = Path(__file__)
+            self.assertEqual(
+                qualification.resolve_model(path, argparse.ArgumentParser()), path.resolve()
+            )
 
     def test_child_status_is_not_transport_status(self):
         runner = VerificationRunner()
@@ -47,11 +54,13 @@ class Correctness(unittest.TestCase):
 
     def test_transport_errors_still_raise(self):
         runner = VerificationRunner()
-        for code,timeout in ((125,False),(126,False),(127,False),(0,True),(0,False)):
-            ok = dict(code=0,timeout=False,stdout="",stderr="",omitted=0,seconds=.01)
-            with patch.object(runner,"pod",side_effect=[ok,dict(ok,code=code,timeout=timeout)]):
+        for code, timeout in ((125, False), (126, False), (127, False), (0, True), (0, False)):
+            ok = dict(code=0, timeout=False, stdout="", stderr="", omitted=0, seconds=0.01)
+            with patch.object(
+                runner, "pod", side_effect=[ok, dict(ok, code=code, timeout=timeout)]
+            ):
                 with self.assertRaises(RuntimeError):
-                    runner.run({},set(),["/usr/bin/true"])
+                    runner.run({}, set(), ["/usr/bin/true"])
 
     def test_build_artifacts_pruned(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -64,38 +73,123 @@ class Correctness(unittest.TestCase):
             Path("bad").symlink_to("target/a")
             with self.assertRaises(ValueError):
                 inside.collect({"bad"})
+            Path("bad").unlink()
+            Path("realdir").mkdir()
+            Path("build").symlink_to("realdir")
+            with self.assertRaisesRegex(ValueError, "link"):
+                inside.collect(set())
+            Path("build").unlink()
+            Path(".agent_notes.md").symlink_to("target/a")
+            with self.assertRaisesRegex(ValueError, "link"):
+                inside.collect(set())
+
+    def test_verification_preserves_head_and_tail(self):
+        capture = Capture(Logs(per_call=sandbox.LOG_LIMIT))
+        head = b"START\n" + b"a" * 80000 + b"\nFAILED test_tail_marker\n"
+        for offset in range(0, len(head), 16384):
+            chunk = head[offset : offset + 16384]
+            capture.feed(struct.pack(">BI", 1, len(chunk)) + chunk)
+        err = b"stderr diagnostic after stdout overflow\n"
+        capture.feed(struct.pack(">BI", 2, len(err)) + err)
+        capture.feed(struct.pack(">BIi", 3, 4, 1))
+        stdout, stderr, omitted = sandbox.bounded_streams(capture)
+        self.assertEqual(len(stdout) + len(stderr), sandbox.LOG_LIMIT)
+        self.assertEqual(omitted, len(head) + len(err) - sandbox.LOG_LIMIT)
+        self.assertTrue(stdout.startswith(b"START\n"))
+        self.assertIn(b"FAILED test_tail_marker", stdout)
+        self.assertEqual(stderr, err)
+
+    def test_notes_session_enforces_deadline(self):
+        session = interventions.NotesSession(
+            FixtureRunner(), {"a": [False, "ok"]}, {"a"}, deadline=10.0, clock=lambda: 10.0
+        )
+        row = json.loads(
+            session.dispatch(choice(1, "write_file", path=interventions.NOTE, content="note"))
+        )
+        self.assertEqual(row["error_code"], "budget_exhausted")
+        self.assertIsNone(session.note)
+
+    def test_rebuild_skips_short_payloads(self):
+        from agent_harness.benchmarks.probes import scripted, user
+
+        messages = [user("keep")]
+        for i in range(8):
+            msg = scripted(0)
+            msg["tool_calls"][0]["id"] = f"c{i}"
+            content = "short error message 30 chars!" if i == 0 else "y" * 500
+            messages.extend([msg, dict(role="tool", tool_call_id=f"c{i}", content=content)])
+        # Target allows keeping message 0 untouched while stubbing message 1.
+        base_size = len(json.dumps(messages))
+        reduced = interventions.rebuild(messages, lambda m: len(json.dumps(m)), base_size - 200)
+        self.assertEqual(reduced[2]["content"], "short error message 30 chars!")
+        self.assertTrue(reduced[4]["content"].startswith("[old result "))
+
+    def test_snapshot_head_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            snapshot.init(repo)
+            snapshot.materialize(repo, {"a.txt": [False, "hi\n"]})
+            rev = snapshot.commit(repo)
+            meta = repo / ".git"
+            self.assertEqual(snapshot.head_commit(meta), rev)
+            # Packed-refs fallback when loose ref is absent.
+            (meta / "packed-refs").write_text(f"# pack-refs\n{rev} refs/heads/main\n")
+            (meta / "refs/heads/main").unlink()
+            self.assertEqual(snapshot.head_commit(meta), rev)
+            # Detached HEAD.
+            (meta / "HEAD").write_text(rev + "\n")
+            self.assertEqual(snapshot.head_commit(meta), rev)
+            # Symlinked HEAD rejected.
+            (meta / "HEAD").unlink()
+            (meta / "HEAD").symlink_to("packed-refs")
+            with self.assertRaisesRegex(ValueError, "linked HEAD"):
+                snapshot.head_commit(meta)
 
     def test_recover_without_publishing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)/"run"
-            before = {"a/b/c":[False,"text"],"a/b/d":[True,"other"]}
-            after = {"a":[False,"file"]}
-            config = dict(allowed=sorted(before.keys()|after.keys()),benchmark=True)
-            log = journal.Journal(root,before,"task",config)
-            log.intent("call","bash",{},1)
+            root = Path(tmp) / "run"
+            before = {"a/b/c": [False, "text"], "a/b/d": [True, "other"]}
+            after = {"a": [False, "file"]}
+            config = dict(allowed=sorted(before.keys() | after.keys()), benchmark=True)
+            log = journal.Journal(root, before, "task", config)
+            log.intent("call", "bash", {}, 1)
             log.outcome(after, result(), tool_us=31)
-            with patch.object(journal,"publish",side_effect=AssertionError):
-                saved = journal.recover(root,write_patch=False)
+            with patch.object(journal, "publish", side_effect=AssertionError):
+                saved = journal.recover(root, write_patch=False)
             self.assertIsNone(saved["patch_path"])
-            self.assertFalse((root/"recovered.patch").exists())
-            self.assertEqual(saved["patch_sha256"],journal.recover(root)["patch_sha256"])
-            self.assertEqual(json.loads((root/"events.jsonl").read_text().splitlines()[-1])["tool_us"],31)
+            self.assertFalse((root / "recovered.patch").exists())
+            self.assertEqual(saved["patch_sha256"], journal.recover(root)["patch_sha256"])
+            self.assertEqual(
+                json.loads((root / "events.jsonl").read_text().splitlines()[-1])["tool_us"], 31
+            )
 
     def test_bad_metadata(self):
-        header = struct.pack("<4sIQQQ", b"GGUF",3,0,1,1)+b"k"
+        header = struct.pack("<4sIQQQ", b"GGUF", 3, 0, 1, 1) + b"k"
         with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/"bad.gguf"
-            for fmt,args in [("I",(13,)),("IIQ",(9,13,0)),("IQ",(8,2)),
-                             ("IIQ",(9,4,2)),("IIQQ",(9,8,1,1)),("I",(12,))]:
-                p.write_bytes(header+struct.pack("<"+fmt,*args))
+            p = Path(tmp) / "bad.gguf"
+            for fmt, args in [
+                ("I", (13,)),
+                ("IIQ", (9, 13, 0)),
+                ("IQ", (8, 2)),
+                ("IIQ", (9, 4, 2)),
+                ("IIQQ", (9, 8, 1, 1)),
+                ("I", (12,)),
+            ]:
+                p.write_bytes(header + struct.pack("<" + fmt, *args))
                 with self.assertRaises(ValueError):
                     gguf.metadata(p)
 
     def test_public_check_retains_both_streams(self):
-        runner=Mock()
-        runner.run.return_value=(dict(code=127,timeout=False,stdout="x"*1500,stderr="warning",omitted=0),{})
-        row=interventions.public_check(runner,{},"P1",60,lambda:0,1,Mock(),result(),lambda _:1)
-        self.assertEqual(row["public_check"]["status"],"fail")
-        self.assertIn("x"*1500+"\nwarning",row["content"])
-        self.assertEqual(row["content"].count("x"),1500)
+        runner = Mock()
+        runner.run.return_value = (
+            dict(code=127, timeout=False, stdout="x" * 1500, stderr="warning", omitted=0),
+            {},
+        )
+        row = interventions.public_check(
+            runner, {}, "P1", 60, lambda: 0, 1, Mock(), result(), lambda _: 1
+        )
+        self.assertEqual(row["public_check"]["status"], "fail")
+        self.assertIn("x" * 1500 + "\nwarning", row["content"])
+        self.assertEqual(row["content"].count("x"), 1500)
         self.assertFalse(row["truncated"])

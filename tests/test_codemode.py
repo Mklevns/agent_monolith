@@ -1,20 +1,20 @@
 """Arm B bridge: scripted checks only, no model and no Podman."""
-from contextlib import contextmanager, chdir
-from pathlib import Path
-from tempfile import TemporaryDirectory
+
 import json
 import sys
 import unittest
+from contextlib import chdir, contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_phase2 import FixtureRunner  # noqa: E402
 
-from agent_harness import codemode
 from agent_harness.agent import classify
-from agent_harness.codemode import CodeSession, MAX_CALLS
+from agent_harness.benchmarks.phase2 import choice
+from agent_harness.codemode import MAX_CALLS, CodeSession
 from agent_harness.journal import Journal, recover
 from agent_harness.output import CHARS, wire
-from agent_harness.phase2 import choice
 from agent_harness.schema import CODE_SPECS, Reject
 from agent_harness.tools import Session
 
@@ -25,6 +25,7 @@ TREE = {"a.py": [False, "x = 1\n"], "b.py": [False, "y = 2\n"], "ro.py": [False,
 
 class ScriptRunner(FixtureRunner):
     """Runs the script client as a local process in place of the script container."""
+
     env = {"PATH": "/usr/bin:/bin"}
 
     @contextmanager
@@ -41,7 +42,7 @@ class ScriptRunner(FixtureRunner):
 class Bridge(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
-        self.root = Path(self.tmp.name)/"run"
+        self.root = Path(self.tmp.name) / "run"
         self.journal = Journal(self.root, TREE, "task", dict(allowed=sorted(ALLOWED)))
         self.s = CodeSession(ScriptRunner(), TREE, ALLOWED, editable=EDITABLE)
         self.s.journal = self.journal
@@ -55,14 +56,18 @@ class Bridge(unittest.TestCase):
         return json.loads(self.s.dispatch(choice(self.n, "run_script", script=script, **kw)))
 
     def events(self, *kinds):
-        rows = [json.loads(line) for line in (self.root/"events.jsonl").read_text().splitlines()]
+        rows = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
         return [r for r in rows if not kinds or r["kind"] in kinds]
 
     def test_policy_parity_with_direct_calls(self):
         direct = Session(FixtureRunner(), TREE, ALLOWED, editable=EDITABLE)
-        cases = [("read_file", dict(path="../etc/passwd")), ("read_file", dict(path="secret.py")),
-                 ("edit_file", dict(path="ro.py", old="z", new="w")), ("read_file", dict(path="a.py")),
-                 ("write_file", dict(path="a.py", content="dup"))]
+        cases = [
+            ("read_file", dict(path="../etc/passwd")),
+            ("read_file", dict(path="secret.py")),
+            ("edit_file", dict(path="ro.py", old="z", new="w")),
+            ("read_file", dict(path="a.py")),
+            ("write_file", dict(path="a.py", content="dup")),
+        ]
         script = "result = [tools.%s(**a) for t, a in []]\nresult = []\n" % "read_file"
         for tool, args in cases:
             script += f"result.append(tools.{tool}(**{args!r}))\n"
@@ -70,35 +75,60 @@ class Bridge(unittest.TestCase):
         self.assertEqual(row["status"], "ok", row)
         bridged = json.loads(row["content"])
         for i, ((tool, args), got) in enumerate(zip(cases, bridged)):
-            want = json.loads(direct.dispatch(choice(100+i, tool, **args)))
-            self.assertEqual((got["status"], got.get("error_code")), (want["status"], want.get("error_code")), tool)
+            want = json.loads(direct.dispatch(choice(100 + i, tool, **args)))
+            self.assertEqual(
+                (got["status"], got.get("error_code")),
+                (want["status"], want.get("error_code")),
+                tool,
+            )
             self.assertEqual(got, want)
         self.assertEqual(self.s.tree, TREE)
 
     def test_bridged_edit_updates_tree_and_journal(self):
-        row = self.run_script("result = tools.edit_file(path='a.py', old='x = 1', new='x = 2')['status']")
-        self.assertEqual((row["status"], row["content"], row["workspace_changed"]), ("ok", '"ok"', True))
+        row = self.run_script(
+            "result = tools.edit_file(path='a.py', old='x = 1', new='x = 2')['status']"
+        )
+        self.assertEqual(
+            (row["status"], row["content"], row["workspace_changed"]), ("ok", '"ok"', True)
+        )
         self.assertEqual(self.s.tree["a.py"][1], "x = 2\n")
         outcome = self.events("bridge_outcome")[0]
-        self.assertTrue((self.root/"trees"/outcome["tree"]).exists())
+        self.assertTrue((self.root / "trees" / outcome["tree"]).exists())
 
     def test_nested_and_unknown_tools_are_rejected(self):
-        row = self.run_script("result = [tools.run_script(script='1')['error_code'], tools.nope()['error_code'],"
-                              " tools.search_tools(query='x')['error_code']]")
-        self.assertEqual(json.loads(row["content"]), ["unknown_tool"]*3)
+        row = self.run_script(
+            "result = [tools.run_script(script='1')['error_code'], tools.nope()['error_code'],"
+            " tools.search_tools(query='x')['error_code']]"
+        )
+        self.assertEqual(json.loads(row["content"]), ["unknown_tool"] * 3)
 
     def test_partial_trace_survives_script_exception(self):
-        row = self.run_script("tools.read_file(path='a.py')\ntools.read_file(path='b.py')\nraise ValueError('boom')")
-        self.assertEqual((row["status"], row["error_code"], row["calls"]), ("error", "script_error", 2))
+        row = self.run_script(
+            "tools.read_file(path='a.py')\ntools.read_file(path='b.py')\nraise ValueError('boom')"
+        )
+        self.assertEqual(
+            (row["status"], row["error_code"], row["calls"]), ("error", "script_error", 2)
+        )
         self.assertIn("boom", row["content"])
-        kinds = [e["kind"] for e in self.events("script_begin", "bridge_intent", "bridge_outcome", "script_end")]
-        self.assertEqual(kinds, ["script_begin"] + ["bridge_intent", "bridge_outcome"]*2 + ["script_end"])
+        kinds = [
+            e["kind"]
+            for e in self.events("script_begin", "bridge_intent", "bridge_outcome", "script_end")
+        ]
+        self.assertEqual(
+            kinds, ["script_begin"] + ["bridge_intent", "bridge_outcome"] * 2 + ["script_end"]
+        )
         self.assertEqual(self.events("script_end")[0]["calls"], 2)
 
     def test_partial_trace_survives_timeout(self):
-        row = self.run_script("tools.edit_file(path='a.py', old='x = 1', new='x = 5')\nwhile True: pass", timeout_s=2)
-        self.assertEqual((row["status"], row["error_code"], row["calls"]), ("timeout", "script_timeout", 1))
-        self.assertEqual(self.s.tree["a.py"][1], "x = 5\n")  # confirmed bridged work is kept, like a direct call
+        row = self.run_script(
+            "tools.edit_file(path='a.py', old='x = 1', new='x = 5')\nwhile True: pass", timeout_s=2
+        )
+        self.assertEqual(
+            (row["status"], row["error_code"], row["calls"]), ("timeout", "script_timeout", 1)
+        )
+        self.assertEqual(
+            self.s.tree["a.py"][1], "x = 5\n"
+        )  # confirmed bridged work is kept, like a direct call
         self.assertEqual(len(self.events("bridge_outcome")), 1)
         self.assertEqual(self.events("script_end")[0]["status"], "timeout")
 
@@ -122,7 +152,9 @@ class Bridge(unittest.TestCase):
         self.assertEqual(row["status"], "ok")
 
     def test_call_limit(self):
-        row = self.run_script(f"result = [tools.read_file(path='a.py')['status'] for _ in range({MAX_CALLS + 5})]")
+        row = self.run_script(
+            f"result = [tools.read_file(path='a.py')['status'] for _ in range({MAX_CALLS + 5})]"
+        )
         self.assertTrue(row["call_limit_hit"])
         self.assertEqual(row["calls"], MAX_CALLS)
         self.assertEqual(json.loads(row["content"]).count("error"), 5)
@@ -132,10 +164,14 @@ class Bridge(unittest.TestCase):
         self.assertEqual((row["error_code"], row["calls"]), ("script_error", 0))
         row = self.run_script("import os\nos._exit(9)")
         self.assertEqual(row["error_code"], "script_crashed")
-        row = self.run_script("import sys\nsys.__stdout__.write('not json\\n'); sys.__stdout__.flush()\nresult=1")
+        row = self.run_script(
+            "import sys\nsys.__stdout__.write('not json\\n'); sys.__stdout__.flush()\nresult=1"
+        )
         self.assertEqual(row["error_code"], "bridge_protocol")
-        row = self.run_script("import sys\nsys.__stdout__.write('{\"op\":\"call\",\"tool\":1}\\n'); sys.__stdout__.flush()\n"
-                              "result = sys.stdin.readline()")
+        row = self.run_script(
+            'import sys\nsys.__stdout__.write(\'{"op":"call","tool":1}\\n\'); sys.__stdout__.flush()\n'
+            "result = sys.stdin.readline()"
+        )
         self.assertEqual(row["status"], "ok")
         self.assertIn("invalid_call", row["content"])
         self.assertTrue(self.s.closed is False)
@@ -147,15 +183,24 @@ class Bridge(unittest.TestCase):
         self.assertIn("parameters", json.loads(row["content"])[0])
 
     def test_code_arm_exposes_only_code_tools(self):
-        self.assertEqual(json.loads(self.s.dispatch(choice(901, "read_file", path="a.py")))["error_code"], "unknown_tool")
+        self.assertEqual(
+            json.loads(self.s.dispatch(choice(901, "read_file", path="a.py")))["error_code"],
+            "unknown_tool",
+        )
         good = dict(choices=[json.loads(choice(902, "run_script", script="result=1"))])
         self.assertEqual(classify(good, set(), ALLOWED, specs=CODE_SPECS)[1][3], "run_script")
         with self.assertRaises(Reject):
-            classify(dict(choices=[json.loads(choice(903, "bash", command="true"))]), set(), ALLOWED, specs=CODE_SPECS)
+            classify(
+                dict(choices=[json.loads(choice(903, "bash", command="true"))]),
+                set(),
+                ALLOWED,
+                specs=CODE_SPECS,
+            )
 
     def test_runner_error_inside_script_stops_session(self):
         def boom(*a, **k):
             raise RuntimeError("podman gone")
+
         self.s.runner.pod = boom
         row = self.run_script("result = tools.bash(command='true')")
         self.assertEqual(row["status"], "runner_error")
