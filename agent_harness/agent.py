@@ -198,6 +198,12 @@ class Breaker:
                     "Inspect the diagnostic and change the command or source before retrying. Tool output: "
                     + " ".join(cue.split())[:240]
                 )
+            if code == "noop":
+                return user(
+                    "That edit is already in the file, so sending it again changes nothing. "
+                    "Move on: update any other code that depends on the change, such as "
+                    "callers in other files, or run the tests."
+                )
             return user(
                 {
                     "bash": "Inspect the diagnostic and change the failing command or source before retrying.",

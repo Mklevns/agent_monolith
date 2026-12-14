@@ -293,7 +293,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(capture.finish(False, 1, 1, False, len)["lost_bytes"], 3)
         self.assertEqual(logs.remaining, 244)
 
-    def test_protected_output_rolls_back(self):
+    def test_protected_output_discards_changes_and_keeps_output(self):
         logs = Logs(per_run=10)
         keep = logs.save(b"prior", True)
         s = Session(FixtureRunner(), {"a": [False, "ok"]}, {"a"}, editable=[], logs=logs)
@@ -305,8 +305,13 @@ class Limits(unittest.TestCase):
         with patch("agent_harness.tools.invoke", invoke):
             row = json.loads(s.dispatch(choice(1, "bash", command="true")))
         self.assertEqual(row["error_code"], "protected_path")
-        self.assertEqual(logs.remaining, 5)
-        self.assertEqual(logs.entries, {keep: (b"prior", True)})
+        self.assertEqual(s.tree, {"a": [False, "ok"]})
+        # The command's output is delivered, so its log is retained and charged.
+        self.assertIn("read-only files: a.", row["content"])
+        self.assertIn("Command output (exit 0):\nabc", row["content"])
+        self.assertEqual(logs.remaining, 2)
+        self.assertEqual(logs.entries[keep], (b"prior", True))
+        self.assertEqual(logs.entries[row["log_id"]], (b"abc", True))
 
     def test_http_limits(self):
         with patch.object(live.http.client, "HTTPConnection") as connection:

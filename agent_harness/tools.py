@@ -61,19 +61,50 @@ def invoke(
                 if getattr(runner, "benchmark_scope", False) is True
                 else "invalid_tree"
             )
-            raise Reject(code, discard_message(invalid)) from None
+            # The command finished. Keep its output and report why its changes were dropped.
+            execution["discard"] = (code, discard_message(invalid))
+            return execution, tree
     return execution, candidate
+
+
+DISCARDED = "The command ran, but its file changes were discarded. Earlier edits are intact."
 
 
 def discard_message(invalid: InvalidSnapshot) -> str:
     """Tell the agent why a shell snapshot was discarded so it can avoid repeating it."""
     if not invalid.unapproved:
-        return "Rejected shell output. No changes accepted."
+        return DISCARDED + " It left the workspace in a state that cannot be saved."
     more = f" and {invalid.more} more" if invalid.more else ""
     return (
-        "Rejected shell output. No changes accepted. The command left files outside the "
-        "approved set: " + ", ".join(invalid.unapproved) + more + ". Write build and scratch "
+        DISCARDED
+        + " It left files outside the approved set: "
+        + ", ".join(invalid.unapproved)
+        + more
+        + ". Write build and scratch "
         "output under target/ or /tmp, then run the command again."
+    )
+
+
+def read_only_message(paths: list[str]) -> str:
+    more = f" and {len(paths) - 8} more" if len(paths) > 8 else ""
+    return (
+        DISCARDED
+        + " It changed read-only files: "
+        + ", ".join(paths[:8])
+        + more
+        + ". Use a command that leaves them unchanged."
+    )
+
+
+def discarded(row: Record, code: str, notice: str) -> Record:
+    """Turn a finished shell result into a discard error that still shows the command's output."""
+    label = f"exit {row['exit_code']}"
+    output = row["content"]
+    shown = (
+        f"\nCommand output ({label}):\n{output}" if output.strip() else f"\nNo output ({label})."
+    )
+    return dict(
+        row, status="error", error_code=code, workspace_changed=False, content=notice + shown
     )
 
 
@@ -146,7 +177,11 @@ def expected_tree(tree, tool, args):
             f"{hits} matches. Include more context.\n" + snippets(text, [first, second]),
         )
     if new == old:
-        return tree, result("noop", "Replacement is identical.")
+        return tree, result(
+            "noop",
+            "No change. The file already contains this exact text, so this edit is already "
+            "applied. Do not send it again. Go on to the next step.",
+        )
     line = text.count("\n", 0, first) + 1
     edited = text[:first] + new + text[first + len(old) :]
 
@@ -305,6 +340,15 @@ class Session:
             self.clock,
         )
         if capture is not None:
+            discard = execution.get("discard")
+            if discard is None:
+                touched = sorted(
+                    path
+                    for path in self.allowed - self.editable
+                    if after.get(path) != self._tree.get(path)
+                )
+                if touched:
+                    discard, after = ("protected_path", read_only_message(touched)), self._tree
             row = capture.finish(
                 execution["timeout"],
                 execution["seconds"],
@@ -312,6 +356,8 @@ class Session:
                 after != self._tree,
                 self.counter,
             )
+            if discard is not None:
+                row = discarded(row, *discard)
         elif execution["timeout"]:
             return result(
                 "timeout", "File operation discarded.", effective_timeout_s=execution["limit"]

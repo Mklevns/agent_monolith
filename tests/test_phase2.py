@@ -24,6 +24,8 @@ FIXED = {
     r"printf '\377' > a",
     r"printf '\0' > a",
     "printf done > out && exit 125",
+    "echo compile failed; printf x > out; exit 3",
+    "echo tests passed; printf v2 > lock",
     "false | true",
     "printf lost > out; sleep 4",
     "printf '\\033[31m\\377'; printf err >&2",
