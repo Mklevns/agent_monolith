@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import threading
 import time
 from collections.abc import Callable, Collection
@@ -182,6 +183,30 @@ def match_line_endings(tree: Tree, tool: str, args: Record) -> Record:
     return {**args, "old": to_crlf(old), "new": to_crlf(args["new"])}
 
 
+def _squash_blanks(value: str) -> str:
+    """Collapse runs of spaces and tabs and drop trailing blanks on each line."""
+    lines = value.replace("\r\n", "\n").split("\n")
+    return "\n".join(re.sub(r"[ \t]+", " ", line).rstrip() for line in lines)
+
+
+def mismatch_reason(text: str, old: str) -> str:
+    """Name the likely reason an edit's old text missed, when it is a known near miss."""
+    if "\\\\" in old and old.replace("\\\\", "\\") in text:
+        return (
+            " Your old text doubles backslashes (\\\\) where the file has single ones (\\)."
+            " Copy backslashes exactly as read_file shows them."
+        )
+    if old.replace("\r\n", "\n") in text.replace("\r\n", "\n"):
+        return ""  # Only line endings differ; the CRLF note covers it.
+    squashed = _squash_blanks(old).strip()
+    if squashed and squashed in _squash_blanks(text):
+        return (
+            " Your old text differs from the file only in spaces, tabs or trailing blanks."
+            " Copy the indentation and spacing exactly."
+        )
+    return ""
+
+
 def expected_tree(tree, tool, args):
     path = args["path"]
     if tool == "write_file":
@@ -205,6 +230,7 @@ def expected_tree(tree, tool, args):
         if "\r\n" in text and "\n" in old and "\r\n" not in old:
             mixed = "" if crlf_only(text) else " mixed with LF"
             hint = f" This file uses CRLF (\\r\\n) line endings{mixed}." + hint
+        hint = mismatch_reason(text, old) + hint
         raise Reject("no_match", "Read the exact text again." + hint)
     second = text.find(old, first + 1)
     if second >= 0:
