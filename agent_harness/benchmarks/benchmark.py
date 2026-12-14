@@ -16,6 +16,9 @@ DIR = Path("benchmarks/v1")
 DEV = tuple(f"{lang}{i}" for i in range(1, 5) for lang in "PR")
 ALL = DEV + ("P5", "R5")
 SCHEDULE = [f"{key}-{i}" for i in (1, 2, 3) for key in DEV]
+# Code-mode evaluation fixtures (benchmarks/v3/generate.py). L2 and A2 are holdouts.
+V3 = ("S1", "S2", "L1", "A1", "L2", "A2")
+V3_SEALED = ("L2", "A2")
 
 
 def tree(files):
@@ -23,6 +26,8 @@ def tree(files):
 
 
 def case(key):
+    if key in V3:
+        return json.loads((Path("benchmarks/v3") / (key + ".json")).read_text())
     ensure(key in ALL, "unknown fixture")
     folder = Path("benchmarks/v2") if VERSION.get() == 2 and key in ("P2", "R3", "R4") else DIR
     return json.loads((folder / (key + ".json")).read_text())
@@ -33,9 +38,9 @@ def development(key):
     return case(key)
 
 
-def plan():
+def plan(keys=ALL):
     result = {}
-    for key in ALL:
+    for key in keys:
         c = case(key)
         base = tree(c["base"])
         with tempfile.TemporaryDirectory() as td:
@@ -46,7 +51,7 @@ def plan():
             ensure(snapshot(root, rev, set(base)) == base, key)
         ensure(set(c["fix"]) <= set(base) and not set(c["hidden"]) & set(base), key)
         result[key] = dict(
-            split="dev" if key in DEV else "sealed",
+            split="dev" if key in DEV or (key in V3 and key not in V3_SEALED) else "sealed",
             commit=rev,
             fixture_hash=sha(encoded(c)),
             inputs=manifest(base),
@@ -114,9 +119,9 @@ def grade(runner, base, expected, info, config, deadline, clock=time.monotonic):
     return dict(check(runner, c, clean, deadline, clock), patch_sha256=sha(data))
 
 
-def controls(runner, root):
+def controls(runner, root, keys=ALL, filename="controls.json"):
     results: Record = {}
-    for k in ALL:
+    for k in keys:
         print("Controls", k, flush=True)
         c = case(k)
         config = dict(fixture=k, fixture_hash=sha(encoded(c)))
@@ -133,7 +138,7 @@ def controls(runner, root):
         for name, t in [("reference", fixed), ("noop", base), ("disabled", bad)]:
             info = patch_info(root, base, t, set(base) | set(t), k + "-" + name + ".patch")
             rows[name] = grade(runner, base, t, info, config, time.monotonic() + 61)
-        store(root / "controls.json", results)
+        store(root / filename, results)
         broken = rows["broken"]
         last = broken["checks"][-1]
         failure = c["fail"]

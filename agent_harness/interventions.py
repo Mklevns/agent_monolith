@@ -3,7 +3,7 @@
 from .common import Tree, encoded, ensure, sha
 from .journal import recover
 from .output import clip, page
-from .schema import Reject
+from .schema import INDEX, Reject
 from .tools import Session, expected_tree
 
 ARMS = {
@@ -30,6 +30,10 @@ TESTS = {
 
 def prompt(task, config):
     flag = config.get("feature")
+    if flag == "code_mode":
+        return (
+            task + "\nTools callable inside run_script (use search_tools for parameters):\n" + INDEX
+        )
     if flag == "workspace_notes":
         return (
             task

@@ -39,6 +39,26 @@ TOOLS = [
 ]
 SPECS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in TOOLS}
 
+# Arm B (code mode). The model sees a compact index and two tools. Scripts reach the
+# four base tools only through the host bridge, which dispatches them under SPECS.
+INDEX = "\n".join(f"- {t['function']['name']}: {t['function']['description']}" for t in TOOLS)
+CODE_TOOLS = [
+    schema(
+        "run_script",
+        "Run a Python 3 script in the isolated sandbox. Call tools as "
+        "tools.read_file(path=...), tools.edit_file(...), tools.write_file(...), tools.bash(command=...). "
+        "Each returns a dict with status and content. Set result to the value you want back.",
+        ["script"],
+        ["timeout_s"],
+    ),
+    schema(
+        "search_tools",
+        "Return full parameter schemas for tools whose name or description matches query.",
+        ["query"],
+    ),
+]
+CODE_SPECS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in CODE_TOOLS}
+
 
 class Reject(ValueError):
     def __init__(self, code, hint):
@@ -67,7 +87,7 @@ def decode(raw):
         raise Reject("invalid_json", "Supply one complete JSON object.") from None
 
 
-def parse(raw, seen, allowed, *, notes=False):
+def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
     """Accept one serialized, non-streaming chat choice with its finish reason."""
     choice = decode(raw)
     if not isinstance(choice, dict) or choice.get("finish_reason") != "tool_calls":
@@ -106,9 +126,9 @@ def parse(raw, seen, allowed, *, notes=False):
     if not isinstance(fn, dict) or set(fn) != {"name", "arguments"}:
         raise Reject("invalid_envelope", "Expected function name and arguments.")
     name = fn["name"]
-    if type(name) is not str or name not in SPECS:
+    if type(name) is not str or name not in specs:
         raise Reject("unknown_tool", "Use a declared tool.")
-    spec = SPECS[name]
+    spec = specs[name]
     args = decode(fn["arguments"])
     if type(args) is not dict or args.keys() - spec["properties"].keys():
         raise Reject("invalid_fields", "Use only declared fields in one object.")
@@ -128,11 +148,12 @@ def parse(raw, seen, allowed, *, notes=False):
                 size = len(value.encode())
             except UnicodeError:
                 raise Reject("invalid_text", "Use valid UTF-8.") from None
-            if "\x00" in value or size > (65536 if k == "command" else MAX_BYTES):
+            if "\x00" in value or size > (65536 if k in ("command", "script") else MAX_BYTES):
                 raise Reject("invalid_text", "Remove NULs or shorten " + k + ".")
-    if name == "bash":
-        if not args["command"].strip():
-            raise Reject("empty_command", "Supply a command.")
+    if name in ("bash", "run_script", "search_tools"):
+        field = {"bash": "command", "run_script": "script", "search_tools": "query"}[name]
+        if not args[field].strip():
+            raise Reject("empty_command", "Supply " + field + ".")
     else:
         path = args["path"]
         if notes and path == ".agent_notes.md":
