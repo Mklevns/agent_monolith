@@ -94,6 +94,9 @@ def production_options(args):
         routes=str(routes),
         devices=devices,
         split=len(ids),
+        sandbox_file_ops=bool(
+            getattr(args, "sandbox_file_ops", False) or getattr(args, "pins", None)
+        ),
         pins=load_pins(getattr(args, "pins", None)),
     )
 

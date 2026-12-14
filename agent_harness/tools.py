@@ -140,12 +140,14 @@ class Session:
         tree: Tree,
         allowed: Collection[str],
         *,
+        sandbox_file_ops: bool = True,
         counter: Callable[[str], int] = len,
         deadline: float | None = None,
         logs: Logs | None = None,
         editable: Collection[str] | None = None,
         clock: Clock = time.monotonic,
     ) -> None:
+        self.sandbox_file_ops = sandbox_file_ops
         self.runner = runner
         self.allowed = frozenset(allowed)
         self.editable = self.allowed if editable is None else frozenset(editable)
@@ -246,6 +248,11 @@ class Session:
                 raise Reject("invalid_tree", "Check path conflicts, size and file type.") from None
             if row["status"] == "noop":
                 return row, self._tree
+            if not self.sandbox_file_ops and tool in ("edit_file", "write_file"):
+                self.command_timeout(args)
+                return clip(
+                    dict(row, workspace_changed=expected != self._tree), self.counter
+                ), expected
         capture = Capture(self.logs, tail_limit=0) if shell else None
         execution, after = invoke(
             self.runner,
