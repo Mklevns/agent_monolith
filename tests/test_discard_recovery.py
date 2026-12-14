@@ -12,11 +12,14 @@ from test_phase2 import FixtureRunner
 from test_phase3 import BASE, CFG, DONE, NAME, edit
 
 from agent_harness import inside
+from agent_harness.agent import Breaker
 from agent_harness.benchmarks.phase2 import choice
 from agent_harness.sandbox import InvalidSnapshot, unapproved_names
 from agent_harness.tools import Session, discard_message
 
 STRAY = "printf done > out && exit 125"
+NOISY = "echo compile failed; printf x > out; exit 3"
+RELOCK = "echo tests passed; printf v2 > lock"
 
 
 def bash(i, command=STRAY):
@@ -83,7 +86,8 @@ class HostBounds(unittest.TestCase):
 
     def test_message(self):
         plain = discard_message(InvalidSnapshot("x"))
-        self.assertEqual(plain, "Rejected shell output. No changes accepted.")
+        self.assertIn("file changes were discarded. Earlier edits are intact.", plain)
+        self.assertNotIn("approved set", plain)
         named = discard_message(InvalidSnapshot("x", ("main", "out"), 3))
         self.assertIn("main, out and 3 more", named)
         self.assertIn("target/ or /tmp", named)
@@ -101,6 +105,51 @@ class Dispatch(unittest.TestCase):
             self.assertIn("approved set: out.", row["content"])
             self.assertEqual(session.tree, tree)
             self.assertFalse(session.closed)
+
+    def test_discarded_command_still_shows_its_output(self):
+        runner = FixtureRunner()
+        runner.benchmark_scope = True
+        session = Session(runner, {"a": [False, "x\n"]}, {"a"})
+        row = json.loads(session.dispatch(choice(1, "bash", command=NOISY)))
+        self.assertEqual((row["status"], row["error_code"]), ("error", "discarded_snapshot"))
+        self.assertEqual(row["exit_code"], 3)
+        self.assertFalse(row["workspace_changed"])
+        self.assertIn("approved set: out.", row["content"])
+        self.assertIn("Command output (exit 3):\ncompile failed", row["content"])
+        quiet = json.loads(session.dispatch(choice(2, "bash", command=STRAY)))
+        self.assertIn("No output (exit 125).", quiet["content"])
+
+    def test_read_only_change_is_named_and_shows_output(self):
+        runner = FixtureRunner()
+        tree = {"a": [False, "x\n"], "lock": [False, "v1\n"]}
+        session = Session(runner, tree, {"a", "lock"}, editable={"a"})
+        row = json.loads(session.dispatch(choice(1, "bash", command=RELOCK)))
+        self.assertEqual((row["status"], row["error_code"]), ("error", "protected_path"))
+        self.assertIn("read-only files: lock.", row["content"])
+        self.assertIn("Command output (exit 0):\ntests passed", row["content"])
+        self.assertEqual(session.tree, tree)
+        self.assertFalse(session.closed)
+
+
+class Noop(unittest.TestCase):
+    def test_result_says_already_applied(self):
+        session = Session(FixtureRunner(), {"a": [False, "x = 1\n"]}, {"a"})
+        row = json.loads(
+            session.dispatch(choice(1, "edit_file", path="a", old="x = 1", new="x = 1"))
+        )
+        self.assertEqual(row["status"], "noop")
+        self.assertIn("already applied", row["content"])
+
+    def test_second_strike_hint_is_specific(self):
+        breaker = Breaker()
+        args, row = dict(path="a", old="x", new="x"), dict(status="noop", content="")
+        self.assertIsNone(breaker.observe("edit_file", args, row))
+        hint = breaker.observe("edit_file", args, row)
+        self.assertIn("already in the file", hint["content"])
+        miss = dict(status="error", error_code="no_match", content="")
+        other = Breaker()
+        other.observe("edit_file", args, miss)
+        self.assertIn("unique surrounding text", other.observe("edit_file", args, miss)["content"])
 
 
 class Attempt(unittest.TestCase):
