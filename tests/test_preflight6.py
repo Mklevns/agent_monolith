@@ -105,10 +105,10 @@ HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
 
 
 class HostPins(unittest.TestCase):
-    def test_committed_schedule_is_pending_and_keeps_history(self):
+    def test_committed_schedule_keeps_history_and_pending_gate(self):
         spec = p.design()
-        self.assertEqual(spec["host_pins"], "pending")
-        self.assertTrue(all(spec["reference_settings"][k] is None for k in p.HOST_KEYS))
+        self.assertIn(spec["host_pins"], ("pending", "pinned"))
+        p.check_host_pins(spec)
         self.assertEqual(
             spec["superseded_host_values"],
             dict(
@@ -117,24 +117,31 @@ class HostPins(unittest.TestCase):
                 grader="5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
             ),
         )
+        pending = p.with_host_pins(spec, None)
+        self.assertEqual(pending["host_pins"], "pending")
+        self.assertTrue(all(pending["reference_settings"][k] is None for k in p.HOST_KEYS))
         with self.assertRaises(ValueError):
-            p.require_pinned(spec)
+            p.require_pinned(pending)
 
     def test_pinning_changes_only_host_keys(self):
-        spec = p.design()
-        pinned = p.with_host_pins(spec, HOST)
+        pending = p.with_host_pins(p.design(), None)
+        pinned = p.with_host_pins(pending, HOST)
         p.validate(pinned)
         p.require_pinned(pinned)
-        for key, value in spec["reference_settings"].items():
+        for key, value in pending["reference_settings"].items():
             self.assertEqual(pinned["reference_settings"][key], HOST.get(key, value))
-        self.assertNotEqual(pinned["config_sha256"], spec["config_sha256"])
-        self.assertEqual(pinned["trials"], spec["trials"])
+        self.assertNotEqual(pinned["config_sha256"], pending["config_sha256"])
+        self.assertEqual(pinned["trials"], pending["trials"])
 
     def test_bad_pins(self):
-        spec = p.design()
+        pending = p.with_host_pins(p.design(), None)
         for pins in (dict(HOST, grader="x"), {"grader": "c" * 64}):
             with self.assertRaises(ValueError):
-                p.with_host_pins(spec, pins)
-        spec["host_pins"] = "pinned"
+                p.with_host_pins(pending, pins)
+        pending["host_pins"] = "pinned"
         with self.assertRaises(ValueError):
-            p.validate(spec)
+            p.validate(pending)
+        pinned = p.with_host_pins(p.design(), HOST)
+        pinned["host_pins"] = "pending"
+        with self.assertRaises(ValueError):
+            p.validate(pinned)

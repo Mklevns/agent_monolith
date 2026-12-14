@@ -373,7 +373,7 @@ def run(root, spec, model, pin):
     runner.benchmark_scope = True
     with runner.lock():
         ensure(not runner.journal.exists(), "pending cleanup")
-        profile = q.profile(runner, model, m["settings"]["rootfs_sha256"])
+        profile = q.profile(runner, model, m["settings"]["rootfs_sha256"], EXEMPT)
         ensure(
             all(v == m["profile"][k] for k, v in profile.items() if k != "image_id"), "live profile"
         )
