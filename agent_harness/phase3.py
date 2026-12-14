@@ -26,7 +26,7 @@ TASKS={
     "R1":"Fix first.rs so first safely handles empty slices and returns the first element when present. Preserve the public API. Only first.rs is editable.",
 }
 PIN={
-    "rootfs_sha256":"01d89004b95e3068cb1b122b878c0774007de6d7212b4926637c31592e6301d9",
+    "rootfs_sha256":"2fa0b9f28d81e091c3d5fc5ad048748e078192ff4b7d39024d79f2b9caa60a77",
     "model_sha256":"a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
     "template_sha256":"32bf2564d2245b98298677d3ac2332ab50bc3279740c13c3974689464b38aa3c",
     "schema_sha256":"207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
@@ -251,22 +251,36 @@ def emit(report,machine):
 
 def main(argv):
     p=argparse.ArgumentParser(prog="python3 -m agent_harness "+argv[0])
-    p.set_defaults(action=argv[0])
+    configure(p,argv[0])
+    return cli(p.parse_args(argv[1:]),p)
+
+
+def configure(p,action):
+    p.set_defaults(handler=cli,parser=p)
+    p.set_defaults(action=action)
     p.add_argument("--json",action="store_true")
-    if argv[0]=="recover":
+    if action=="recover":
         p.add_argument("directory")
     else:
         p.add_argument("--model",type=Path)
-        if argv[0]=="phase3":
+        if action=="phase3":
             p.add_argument("--self-test",action="store_true")
         else:
+            p.description="Select at least one tracked input with --file or --read-only."
             p.add_argument("--repo",type=Path,required=True)
-            p.add_argument("--commit",required=True)
+            p.add_argument("--commit",required=True,help="full 40-hex SHA of HEAD")
             p.add_argument("--task",required=True)
             for flag in ("file","create","read-only"):
-                p.add_argument("--"+flag,action="append")
+                p.add_argument("--"+flag,action="append",metavar="PATH",help={
+                    "file":"editable tracked input (repeatable)",
+                    "read-only":"protected tracked input (repeatable)",
+                    "create":"allowed new file (repeatable)"}[flag])
             p.add_argument("--check",help="operator-selected shell check in a fresh sandbox")
-    args=p.parse_args(argv[1:])
+
+
+def cli(args,p):
+    if args.action=="run" and not (args.file or args.read_only):
+        p.error("provide at least one existing input with --file or --read-only")
     root=Path("evidence/M3")/str(time.time_ns())
     try:
         report=execute(args,root)

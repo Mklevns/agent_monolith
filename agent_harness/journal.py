@@ -88,25 +88,25 @@ class Journal:
                    request=number, tree=self.checkpoint(self.tree))
         self.pending = key
 
-    def outcome(self, tree, response):
+    def outcome(self, tree, response, *, tool_us):
         self.event("outcome", call_id=self.pending, tree=self.checkpoint(tree),
                    status=response["status"], result_sha256=sha(encoded(response)),
                    error_code=response.get("error_code"), exit_code=response.get("exit_code"),
-                   **(dict(tool_us=self.tool_us,truncated=response.get("truncated",False)) if self.measuring else {}))
+                   **(dict(tool_us=tool_us,truncated=response.get("truncated",False)) if self.measuring else {}))
         self.tree = tree
         self.pending = None
 
 
-def patch_info(root, before, after, allowed, filename="changes.patch"):
+def patch_info(root, before, after, allowed, filename="changes.patch", *, write_patch=True):
     data = export(before, after, allowed)
     paths = sorted(k for k in set(before)|set(after) if before.get(k)!=after.get(k))
-    if data:
+    if data and write_patch:
         publish(root/filename, data)
-    return dict(patch_path=str(root/filename) if data else None,
+    return dict(patch_path=str(root/filename) if data and write_patch else None,
                 patch_sha256=sha(data) if data else None, changed_paths=paths)
 
 
-def recover(root):
+def recover(root, *, write_patch=True):
     """Ignore an incomplete last line, never promote an orphan snapshot."""
     root = Path(root)
     manifest = decode((root/"manifest.json").read_text())
@@ -160,7 +160,7 @@ def recover(root):
         raise ValueError("no durable initial snapshot")
     status = "unknown_execution_state" if pending or torn else (
         final["status"] if final else "interrupted")
-    info = patch_info(root,initial,latest,allowed,"recovered.patch")
+    info = patch_info(root,initial,latest,allowed,"recovered.patch",write_patch=write_patch)
     if final and final.get("patch_sha256")!=info["patch_sha256"]:
         raise ValueError("terminal patch mismatch")
     if final:

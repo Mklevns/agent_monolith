@@ -59,11 +59,11 @@ def check(runner,c,base,deadline,clock=time.monotonic):
         if remaining<1:
             return dict(status="budget_exhausted",reason="verification deadline",checks=rows)
         r,after=runner.run(given,set(given),["/usr/bin/bash","--noprofile","--norc","-o","pipefail","-c",cmd],timeout=min(60,remaining))
-        ok=(r["code"],r["stdout"],r["stderr"])==(code,out,err) and not r["omitted"] and given==after
+        ok=not r["timeout"] and (r["code"],r["stdout"],r["stderr"])==(code,out,err) and not r["omitted"] and given==after
         rows.append(dict(command=cmd,exit_code=r["code"],seconds=r["seconds"],timeout=r["timeout"],
                          stdout=r["stdout"][-1500:],stderr=r["stderr"][:1500],omitted=r["omitted"],unchanged=given==after))
-        if r["timeout"] or r["code"] in (125,126,127):
-            return dict(status="infrastructure_error",reason="grader command failed",checks=rows)
+        if r["timeout"]:
+            return dict(status="failed_checks",reason="grader command timed out",checks=rows)
         if not ok:
             return dict(status="failed_checks",reason="output or scope mismatch",checks=rows)
     return dict(status="verified",reason="all independent checks passed",checks=rows)

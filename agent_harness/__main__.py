@@ -17,21 +17,41 @@ def save(out, profile):
     temp.replace(out/"profile.json")
 
 
-def main():
-    if sys.argv[1:2]==["phase5"]:
-        from .phase5 import main as phase5
-        return phase5(sys.argv[2:])
-    if sys.argv[1:2]==["phase4"]:
-        from .phase4 import main as phase4
-        return phase4(sys.argv[2:])
-    if sys.argv[1:2] and sys.argv[1] in ("phase3", "run", "recover"):
-        from .phase3 import main as phase3
-        return phase3(sys.argv[1:])
-    p = argparse.ArgumentParser(description="Diagnostics and agent commands: phase3, run, recover. Run from the project root.")
-    p.add_argument("action", choices=["doctor","cpu","gpu","live","phase1","phase2"])
-    p.add_argument("--model", type=Path)
-    p.add_argument("--out", type=Path)
-    a = p.parse_args()
+def main(argv=None):
+    from . import phase3, phase4, phase5
+
+    p = argparse.ArgumentParser(description="Local coding agent and diagnostics. Run from the harness root.")
+    # Retain both argument orders for the original diagnostics.
+    p.add_argument("--model", dest="diagnostic_model", type=Path, help=argparse.SUPPRESS)
+    p.add_argument("--out", type=Path, help=argparse.SUPPRESS)
+    commands = p.add_subparsers(dest="command", required=True)
+    for name, summary in (
+        ("run", "Work on selected files in a clean Git checkout"),
+        ("recover", "Recover the last confirmed snapshot from an attempt"),
+        ("phase3", "Run scripted gates and the MVP suite"),
+    ):
+        phase3.configure(commands.add_parser(name, help=summary), name)
+    phase4.configure(commands.add_parser("phase4", help="Plan, qualify, run or audit a benchmark"))
+    phase5.configure(commands.add_parser("phase5", help="Plan, qualify, run or audit paired experiments"))
+    for name, summary in (
+        ("doctor","Record host, model and GPU diagnostics"),
+        ("cpu","Run CPU inference probes"),
+        ("gpu","Sweep GPU context sizes"),
+        ("live","Probe an existing loopback HTTP server"),
+        ("phase1","Check offline sandbox isolation"),
+        ("phase2","Exercise tool contracts and model probes"),
+    ):
+        sub = commands.add_parser(name, help=summary)
+        sub.set_defaults(action=name)
+        if name != "phase1":
+            sub.add_argument("--model", type=Path, default=argparse.SUPPRESS)
+            sub.add_argument("--out", type=Path, default=argparse.SUPPRESS)
+    a = p.parse_args(argv)
+    if hasattr(a, "handler"):
+        if a.out or a.diagnostic_model:
+            p.error("place command options after the command")
+        return a.handler(a, a.parser)
+    a.model = getattr(a, "model", a.diagnostic_model)
     if a.action == "phase1":
         from .phase1 import main as run_phase1
         if a.model or a.out:

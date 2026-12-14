@@ -16,7 +16,8 @@ from agent_harness.output import Capture, Logs, clip, fits, page, result, wire
 from agent_harness.phase2 import choice
 
 ROOT = Path(__file__).resolve().parents[1]/"agent_harness"
-FIXED = {"printf done > out && exit 125","false | true","printf lost > out; sleep 4",
+FIXED = {"exit 125", "sleep 4", r"printf '\377' > a", r"printf '\0' > a",
+         "printf done > out && exit 125","false | true","printf lost > out; sleep 4",
          "printf '\\033[31m\\377'; printf err >&2","python3 -c 'print(chr(960)*1400)'",
          "python3 -c 'print(chr(120)*2200000)'","true","exit 126","exit 127","exit 0"}
 
@@ -36,6 +37,10 @@ class FixtureRunner:
         helper = Path(args[6]).name
         if helper == "tool_helper.py":
             name, data = json.loads(kwargs["data"])
+            if name == "verify":
+                argv = data["argv"]
+                if argv[:-1] != ["/usr/bin/bash","--noprofile","--norc","-o","pipefail","-c"] or argv[-1] not in FIXED:
+                    raise ValueError("outside verification fixture list")
             if name == "bash" and data["command"] not in FIXED:
                 raise ValueError("outside fixture list")
         elif helper != "inside.py":
@@ -106,6 +111,16 @@ class Dispatcher(unittest.TestCase):
         raw["message"]["bogus"]=True
         self.assertEqual(json.loads(self.s.dispatch(json.dumps(raw)))["error_code"],"invalid_envelope")
         self.assertEqual(self.runner.starts,0)
+
+    def test_invalid_shell_files_are_discarded(self):
+        for scope in (True,False):
+            self.runner.benchmark_scope=scope
+            session=Session(self.runner,self.tree,{"a"})
+            for n,cmd in enumerate((r"printf '\377' > a", r"printf '\0' > a"),1):
+                response=json.loads(session.dispatch(choice(n,"bash",command=cmd)))
+                self.assertEqual(response["error_code"],"discarded_snapshot" if scope else "invalid_tree")
+                self.assertEqual(session.tree,self.tree)
+                self.assertFalse(session.closed)
 
     def test_invalid_utf8_and_terminal_bytes(self):
         c=Capture(Logs())

@@ -104,19 +104,27 @@ def run(root,model,qualification,experiment=None):
 
 def main(argv):
     parser=argparse.ArgumentParser(prog="python3 -m agent_harness phase4")
+    configure(parser)
+    return cli(parser.parse_args(argv),parser)
+
+
+def configure(parser):
+    parser.set_defaults(handler=cli,parser=parser)
     subs=parser.add_subparsers(dest="action",required=True)
     for command in ("plan","qualify","run","audit","report"):
         p=subs.add_parser(command)
         p.add_argument("--json",action="store_true")
         if command in ("qualify","run"):
-            p.add_argument("--model",type=Path,default=Path(q.load(q.OLD)["model"]))
+            p.add_argument("--model",type=Path)
         if command=="run":
             p.add_argument("--qualification",type=Path,required=True)
         if command in ("audit","report"):
             p.add_argument("suite",type=Path)
         if command=="audit":
             p.add_argument("--rebuild",action="store_true")
-    args=parser.parse_args(argv)
+
+
+def cli(args,parser):
     root=None
     try:
         with redirect_stdout(sys.stderr):
@@ -124,10 +132,10 @@ def main(argv):
             if args.action=="plan":
                 result=dict(status="pass",fixtures=bench.plan(),schedule=bench.SCHEDULE)
             elif args.action in ("qualify","run"):
+                model=q.resolve_model(args.model,parser)
                 root=Path("evidence/M4")/(args.action+"-"+str(time.time_ns()))
                 root.mkdir(mode=0o700,parents=True)
                 print("Evidence",root,flush=True)
-                model=args.model.resolve(strict=True)
                 result=q.qualify(root,model) if args.action=="qualify" else run(root,model,args.qualification)
             else:
                 from . import metrics

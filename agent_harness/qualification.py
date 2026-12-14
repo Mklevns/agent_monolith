@@ -21,6 +21,18 @@ def load(p):
     return json.loads(p.read_text())
 
 
+def resolve_model(model, parser):
+    if model is None:
+        try:
+            model=Path(load(OLD)["model"])
+        except FileNotFoundError:
+            parser.error(f"--model is required when {OLD} is unavailable")
+    try:
+        return model.resolve(strict=True)
+    except OSError as exc:
+        parser.error(str(exc))
+
+
 def identity():
     files=["benchmark.py","benchmark_image.py","qualification.py","sandbox.py","inside.py","tool_helper.py",
            "tools.py","snapshot.py","phase1.py","phase2.py","schema.py","output.py","verify.py","fixtures.py"]

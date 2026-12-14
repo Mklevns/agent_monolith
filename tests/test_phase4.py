@@ -24,15 +24,16 @@ class Gates(unittest.TestCase):
         self.assertEqual(b.plan(),b.plan())
 
     def test_infrastructure_denominator(self):
-        sample=[dict(status=s,task="P1",elapsed_us=1000000,start_ns=i*10**9,end_ns=(i+1)*10**9,
+        sample=[dict(status=s,task="P1",elapsed_us=1000000,start_ns=2*i*10**9,end_ns=(2*i+1)*10**9,
                 **dict.fromkeys("requests prompt generated evaluated cached malformed edit_misses truncations tool_us".split(),0))
                 for i,s in enumerate(("verified","infrastructure_error","verified"))]
         r=m.summarize(sample)
+        self.assertEqual((r["wall_s"],r["solves_per_hour"]),(5,2400))
         self.assertEqual((r["verified"],r["attempted"],r["outcomes"]["infrastructure_error"],r["eligible"]),(2,3,1,False))
 
     def test_wrong_banner_and_timeout(self):
         c=b.case("P1")
-        for code,timeout,expected in [(0,False,"failed_checks"),(0,True,"infrastructure_error")]:
+        for code,timeout,expected in [(0,False,"failed_checks"),(0,True,"failed_checks")]:
             runner=Mock()
             runner.run.side_effect=lambda t,*a,**kw:(dict(code=code,timeout=timeout,seconds=.1,omitted=0,stdout="P1 OK",stderr=""),t)
             self.assertEqual(b.check(runner,c,b.tree(c["base"]),100,lambda:0)["status"],expected)
@@ -64,6 +65,8 @@ class Gates(unittest.TestCase):
                     value=model(op,body)
                     if op=="chat":
                         value["timings"]=dict(prompt_n=800,cache_n=0,prompt_ms=1,predicted_ms=2)
+                        if tag=="P1-1":
+                            value["timings"].update(prompt_n=None,cache_n=None)
                     return value
                 yield respond
             @contextmanager

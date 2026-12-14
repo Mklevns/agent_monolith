@@ -71,14 +71,14 @@ def public_check(runner,tree,key,deadline,clock,number,journal,row,counter):
     start=clock()
     r,after=runner.run(tree,set(tree),["/usr/bin/bash","--noprofile","--norc","-o","pipefail","-c",command],
                        timeout=min(60,left))
-    if r["code"] in (125,126,127) or after!=tree:
-        raise RuntimeError("public check infrastructure or write violation")
-    check={"status":"timeout" if r["timeout"] else ("pass" if r["code"]==0 else "fail"),"exit":r["code"]}
+    check={"status":"timeout" if r["timeout"] else ("pass" if r["code"]==0 and after==tree else "fail"),"exit":r["code"]}
     journal.event("public_check",request=number,us=round((clock()-start)*1e6),**check)
-    output=r["stderr"] or r["stdout"]
-    text=output[:1000]+("…"+output[-1000:] if len(output)>1000 else "")
+    output="\n".join(s for s in (r["stdout"],r["stderr"]) if s)
+    if after!=tree:
+        output="Check wrote to workspace. Changes discarded.\n"+output
+    text=output[:1000]+"…"+output[-1000:] if len(output)>2000 else output
     return clip(dict(row,public_check=check,content="Public check:\n"+text+"\nEdit:\n"+row["content"],
-                     truncated=bool(row["truncated"] or r["omitted"] or len(output)>1000)),counter)
+                     truncated=bool(row["truncated"] or r["omitted"] or len(output)>2000)),counter)
 
 
 class Reminder:
@@ -151,7 +151,7 @@ def finalize_stop(stop,out,runner,journal,report,config,initial,deadline,clock,v
     if not verification_window(deadline-clock()):
         report["skip"]="deadline margin"
         return
-    saved=recover(out)
+    saved=recover(out,write_patch=False)
     ensure(saved["status"]=="interrupted" and not saved["unconfirmed_checkpoints"],"unsafe recovery")
     from .journal import patch_info
     report.update(patch_info(out,initial,journal.tree,config["allowed"]))

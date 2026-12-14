@@ -1,4 +1,5 @@
 """Canonical result serialization, run-scoped logs and bounded output."""
+from contextlib import contextmanager
 import json
 import secrets
 import struct
@@ -117,11 +118,24 @@ class Logs:
         self.remaining = per_run
         self.entries = {}
 
+    @contextmanager
+    def transaction(self):
+        """Only charge logs for a result the session accepts under its lock."""
+        count, remaining = len(self.entries), self.remaining
+        try:
+            yield
+        except BaseException:
+            while len(self.entries) > count:
+                self.entries.popitem()
+            self.remaining = remaining
+            raise
+
     def save(self, data, complete):
-        if not data or len(self.entries) >= 256:
+        if not data or len(self.entries) >= 256 or len(data) > self.remaining:
             return None
         key = secrets.token_hex(16)
         self.entries[key] = (bytes(data),complete)
+        self.remaining -= len(data)
         return key
 
     def read(self,args,counter):
@@ -133,7 +147,8 @@ class Logs:
 
 class Capture:
     """Decode bounded frames incrementally. Separate streams cannot forge a child exit."""
-    def __init__(self,logs):
+    def __init__(self,logs, *, expect_start=False):
+        self.started = not expect_start
         self.logs = logs
         self.left = min(logs.remaining, logs.per_call)
         self.buffer = bytearray()
@@ -146,6 +161,16 @@ class Capture:
         self.buffer.extend(chunk)
         while len(self.buffer) >= 5:
             kind, size = struct.unpack_from(">BI", self.buffer)
+            if not self.started:
+                if (kind, size) != (4, 7):
+                    raise RuntimeError("missing child start frame")
+                if len(self.buffer) < 12:
+                    return
+                if self.buffer[5:12] != b"started":
+                    raise RuntimeError("invalid child start frame")
+                del self.buffer[:12]
+                self.started = True
+                continue
             if self.exit is not None or kind not in (1,2,3) or not 0<size<=32768 or (kind==3 and size!=4):
                 raise RuntimeError("invalid shell frame")
             if len(self.buffer)<5+size:
@@ -159,7 +184,6 @@ class Capture:
             keep = min(size,self.left)
             self.streams[kind-1].extend(data[:keep])
             self.left -= keep
-            self.logs.remaining -= keep
             self.head.extend(data[:CHARS-len(self.head)])
             self.tail.extend(data)
             del self.tail[:-CHARS]
