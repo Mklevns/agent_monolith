@@ -1,8 +1,9 @@
 """Canonical result serialization, run-scoped logs and bounded output."""
-from contextlib import contextmanager
+
 import json
 import secrets
 import struct
+from contextlib import contextmanager
 
 from .schema import Reject
 
@@ -12,19 +13,29 @@ CALL_BYTES, RUN_BYTES = 2 << 20, 16 << 20
 
 def wire(obj):
     # ASCII JSON preserves control bytes as escape sequences, including C1 and bidi.
-    return json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"),
-                      sort_keys=True).replace("<", "\\u003c").replace(">", "\\u003e")
+    return (
+        json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
 
 
 def token_counter(driver):
     def count(text):
         body = {"content": text, "parse_special": False, "add_special": False}
         return len(driver("tokenize", body)["tokens"])
+
     return count
 
 
 def result(status="ok", content="", **kw):
-    return {"status":status, "workspace_changed":False, "content":content, "truncated":False, **kw}
+    return {
+        "status": status,
+        "workspace_changed": False,
+        "content": content,
+        "truncated": False,
+        **kw,
+    }
 
 
 def fits(row, counter):
@@ -42,77 +53,94 @@ def fits(row, counter):
 
 
 def shrink(build, limit, counter):
-    n = min(limit, CHARS)
-    while True:
-        row = build(n)
+    # Try the complete payload first (no truncation metadata).
+    hi = min(limit, CHARS)
+    row = build(hi)
+    if fits(row, counter):
+        return row
+    lo, best = -1, None
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        row = build(mid)
         if fits(row, counter):
-            return row
-        if n <= 1:
-            raise RuntimeError("result metadata exceeds budget")
-        n = max(1, n*3//4)
+            lo, best = mid, row
+        else:
+            hi = mid
+    if best is None:
+        raise RuntimeError("result metadata exceeds budget")
+    return best
 
 
 def clip(row, counter):
     if fits(row, counter):
         return row
     text = row["content"]
+
     def make(n):
-        lo, hi = (n+1)//2, n//2
-        return dict(row, content=text[:lo]+"\n…\n"+(text[-hi:] if hi else ""), truncated=True)
+        lo, hi = (n + 1) // 2, n // 2
+        return dict(row, content=text[:lo] + "\n…\n" + (text[-hi:] if hi else ""), truncated=True)
+
     return shrink(make, len(text), counter)
 
 
 def page(text, args, counter, *, log_complete=None):
-    start, end = args.get("start",1), args.get("end")
-    offset = args.get("offset",0)
+    start, end = args.get("start", 1), args.get("end")
+    offset = args.get("offset", 0)
     log = log_complete is not None
     base = result()
     if log:
         base["log_complete"] = log_complete
     pos = 0
-    for _ in range(start-1):
-        pos = text.find("\n",pos)+1
+    for _ in range(start - 1):
+        pos = text.find("\n", pos) + 1
         if not pos:
             return base
     if pos == len(text) and not offset:
         return base
     if offset:
-        nl = text.find("\n",pos)
-        if offset > (len(text) if nl == -1 else nl)-pos:
-            raise Reject("invalid_range","Offset exceeds line length.")
+        nl = text.find("\n", pos)
+        if offset > (len(text) if nl == -1 else nl) - pos:
+            raise Reject("invalid_range", "Offset exceeds line length.")
         pos += offset
     # A page never needs to inspect more than CHARS+1 code points after its start.
-    stop = min(len(text),pos+CHARS+1)
+    stop = min(len(text), pos + CHARS + 1)
     if end is not None:
         q = pos
-        for _ in range(end-start+1):
+        for _ in range(end - start + 1):
             nl = text.find("\n", q, stop)
             if nl < 0:
                 break
-            q = nl+1
+            q = nl + 1
         else:
             stop = q
+
     def make(n):
-        raw = text[pos:min(pos+n,stop)]
+        raw = text[pos : min(pos + n, stop)]
         pieces = raw.split("\n")
         if log:
             body = raw
         else:
-            body = "\n".join(f"{start+i} | {s}" if i<len(pieces)-1 or s else ""
-                               for i,s in enumerate(pieces))
-        row = dict(base,content=body)
-        if pos+len(raw) < stop:
-            line = start+len(pieces)-1
-            row.update(truncated=True,next={"start":line,
-                       "offset":len(pieces[-1])+(offset if line==start else 0)})
+            body = "\n".join(
+                f"{start + i} | {s}" if i < len(pieces) - 1 or s else ""
+                for i, s in enumerate(pieces)
+            )
+        row = dict(base, content=body)
+        if pos + len(raw) < stop:
+            line = start + len(pieces) - 1
+            row.update(
+                truncated=True,
+                next={"start": line, "offset": len(pieces[-1]) + (offset if line == start else 0)},
+            )
             if end is not None:
                 row["next"]["end"] = end
         return row
-    return shrink(make, stop-pos, counter)
+
+    return shrink(make, stop - pos, counter)
 
 
 class Logs:
     """Private per-session RAM. Raw bytes are never written to telemetry."""
+
     def __init__(self, per_call=CALL_BYTES, per_run=RUN_BYTES):
         self.per_call = per_call
         self.remaining = per_run
@@ -134,28 +162,29 @@ class Logs:
         if not data or len(self.entries) >= 256 or len(data) > self.remaining:
             return None
         key = secrets.token_hex(16)
-        self.entries[key] = (bytes(data),complete)
+        self.entries[key] = (bytes(data), complete)
         self.remaining -= len(data)
         return key
 
-    def read(self,args,counter):
+    def read(self, args, counter):
         entry = self.entries.get(args["path"][6:])
         if entry is None:
-            raise Reject("log_unavailable","Use a retained log from this run.")
-        return page(entry[0].decode(errors="replace"),args,counter,log_complete=entry[1])
+            raise Reject("log_unavailable", "Use a retained log from this run.")
+        return page(entry[0].decode(errors="replace"), args, counter, log_complete=entry[1])
 
 
 class Capture:
     """Decode bounded frames incrementally. Separate streams cannot forge a child exit."""
-    def __init__(self,logs, *, expect_start=False):
+
+    def __init__(self, logs, *, expect_start=False):
         self.started = not expect_start
         self.logs = logs
         self.left = min(logs.remaining, logs.per_call)
         self.buffer = bytearray()
         self.exit = None
-        self.streams = [bytearray(),bytearray()]
-        self.totals = [0,0]
-        self.head, self.tail = bytearray(),bytearray()
+        self.streams = [bytearray(), bytearray()]
+        self.totals = [0, 0]
+        self.head, self.tail = bytearray(), bytearray()
 
     def feed(self, chunk):
         self.buffer.extend(chunk)
@@ -171,20 +200,25 @@ class Capture:
                 del self.buffer[:12]
                 self.started = True
                 continue
-            if self.exit is not None or kind not in (1,2,3) or not 0<size<=32768 or (kind==3 and size!=4):
+            if (
+                self.exit is not None
+                or kind not in (1, 2, 3)
+                or not 0 < size <= 32768
+                or (kind == 3 and size != 4)
+            ):
                 raise RuntimeError("invalid shell frame")
-            if len(self.buffer)<5+size:
+            if len(self.buffer) < 5 + size:
                 return
-            data = self.buffer[5:5+size]
-            del self.buffer[:5+size]
+            data = self.buffer[5 : 5 + size]
+            del self.buffer[: 5 + size]
             if kind == 3:
-                self.exit = struct.unpack(">i",data)[0]
+                self.exit = struct.unpack(">i", data)[0]
                 continue
-            self.totals[kind-1] += size
-            keep = min(size,self.left)
-            self.streams[kind-1].extend(data[:keep])
+            self.totals[kind - 1] += size
+            keep = min(size, self.left)
+            self.streams[kind - 1].extend(data[:keep])
             self.left -= keep
-            self.head.extend(data[:CHARS-len(self.head)])
+            self.head.extend(data[: CHARS - len(self.head)])
             self.tail.extend(data)
             del self.tail[:-CHARS]
 
@@ -194,24 +228,35 @@ class Capture:
         total = sum(self.totals)
         saved = 0
         refs = {}
-        for i,data in enumerate(self.streams):
-            key = self.logs.save(data, not timed_out and len(data)==self.totals[i])
+        for i, data in enumerate(self.streams):
+            key = self.logs.save(data, not timed_out and len(data) == self.totals[i])
             if key:
                 saved += len(data)
                 refs["stderr_log_id" if i else "log_id"] = key
         if not refs.get("log_id") and "stderr_log_id" in refs:
             refs["log_id"] = refs["stderr_log_id"]
         status = "timeout" if timed_out else ("nonzero_exit" if self.exit else "ok")
-        base = result(status,exit_code=None if timed_out else self.exit,elapsed_s=round(seconds,4),
-                      timeout=timed_out,effective_timeout_s=timeout,workspace_changed=changed,
-                      log_complete=(saved==total and not timed_out),lost_bytes=total-saved,
-                      stdout_bytes=self.totals[0],stderr_bytes=self.totals[1],**refs)
+        base = result(
+            status,
+            exit_code=None if timed_out else self.exit,
+            elapsed_s=round(seconds, 4),
+            timeout=timed_out,
+            effective_timeout_s=timeout,
+            workspace_changed=changed,
+            log_complete=(saved == total and not timed_out),
+            lost_bytes=total - saved,
+            stdout_bytes=self.totals[0],
+            stderr_bytes=self.totals[1],
+            **refs,
+        )
+
         def make(n):
             if n >= total:
-                return dict(base,content=self.head.decode(errors="replace"),omitted_bytes=0)
-            hi = n//2
-            text = self.head[:n-hi].decode(errors="replace")+"\n…\n"
+                return dict(base, content=self.head.decode(errors="replace"), omitted_bytes=0)
+            hi = n // 2
+            text = self.head[: n - hi].decode(errors="replace") + "\n…\n"
             if hi:
                 text += self.tail[-hi:].decode(errors="replace")
-            return dict(base,content=text,truncated=True,omitted_bytes=total-n)
-        return shrink(make,total,counter)
+            return dict(base, content=text, truncated=True, omitted_bytes=total - n)
+
+        return shrink(make, total, counter)
