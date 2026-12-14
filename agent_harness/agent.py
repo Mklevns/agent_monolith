@@ -58,6 +58,32 @@ def wall_timer(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, old)
 
 
+def finish_report(report: Record) -> Record:
+    """Add the fields every summary needs. Safe to call on a result written before they existed."""
+    generation = report.get("generation_status")
+    reason = report.get("generation_reason") or report.get("stop_reason") or ""
+    if generation == "final":
+        stop_class = "final"
+    elif reason == "generation request limit":
+        stop_class = "request_limit"
+    elif "deadline" in reason:
+        stop_class = "deadline"
+    elif report.get("status") in ("infrastructure_error", "unknown_execution_state", "interrupted"):
+        stop_class = "infrastructure"
+    else:
+        stop_class = "harness_stop"
+    report.setdefault("last_change_request", 0)
+    report.setdefault("loop_breaker_used", False)
+    report.setdefault("loop_breaker", dict(detected=0, mutations=0, fallbacks=[], stopped=False))
+    report.update(
+        stop_class=stop_class,
+        requests_after_last_change=report.get("requests", 0) - report["last_change_request"],
+        # Solved with every request at temperature 0.
+        clean=report.get("status") == "verified" and not report["loop_breaker_used"],
+    )
+    return report
+
+
 def report_for(out: Path) -> Record:
     return dict(
         run_id=out.name,
@@ -73,6 +99,11 @@ def report_for(out: Path) -> Record:
         verification=None,
         answer=None,
         tokens=dict(prompt=0, generated=0, cached=0, evaluated=0),
+        # Request number of the last accepted tree change (0: none).
+        last_change_request=0,
+        # True only when a request ran above temperature 0 (loop-breaker fallback).
+        loop_breaker_used=False,
+        loop_breaker=dict(detected=0, mutations=0, fallbacks=[], stopped=False),
         timing_s=dict(
             count=0.0,
             model=0.0,
@@ -311,6 +342,8 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             request=number,
             input_tokens=input_tokens,
             remaining_s=round(session.deadline - clock(), 3),
+            temperature=body.get("temperature"),
+            seed=body.get("seed"),
         )
         if on_event:
             on_event(f"[req {number}/{max_requests}] generating ({input_tokens:,} tok)")
@@ -376,6 +409,8 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             raise Stop("infrastructure_error", "runner stopped without confirmed outcome")
         tree = session.tree
         changed = tree != journal.tree
+        if changed:
+            report["last_change_request"] = number
         if flag == "workspace_notes" and args.get("path") == exp.NOTE:
             journal.event("note", request=number, tool=name, status=row["status"])
         if (
@@ -546,5 +581,5 @@ def attempt(
         preflights=report["preflights"],
         timing_s=report["timing_s"],
     )
-    store(out / "result.json", report)
+    store(out / "result.json", finish_report(report))
     return report

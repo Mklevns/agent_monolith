@@ -1,5 +1,7 @@
 # Phase 6 · v1 candidate and validation protocol
 
+> **Historical, retired 2026-12-14.** Phase 6 ran on an earlier sandbox image and its schedule can no longer be launched. The image was requalified on 2026-12-14 with same-code controls and the gate was accepted. New evaluation runs use `agent-harness eval` (see `agent_harness/benchmarks/evals.py`). The text below is kept as the record of how the campaign was run.
+
 **Planning status** · The proposed candidate is 5B alone. No holdout generation, release decision or production change has occurred. This protocol skips the optional tuning work described in the roadmap. Michael owns release selection. Codex owns runner implementation, evidence and audit.
 
 ## Scope

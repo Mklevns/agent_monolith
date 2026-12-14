@@ -19,6 +19,7 @@ from .agent import (
     SECONDS,
     Deadline,
     attempt,
+    finish_report,
     report_for,
     wall_timer,
 )
@@ -438,7 +439,7 @@ def one(root, tag, runner, model, base, task, config, **options):
     report["elapsed_s"] = time.monotonic() - start
     report["config_hash"] = sha(encoded(config))
     report["teardown_complete"] = not runner.journal.exists()
-    store(out / "result.json", report)
+    store(out / "result.json", finish_report(report))
     return report
 
 

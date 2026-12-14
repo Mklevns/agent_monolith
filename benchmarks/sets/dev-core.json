@@ -1,0 +1,7 @@
+{
+  "id": "dev-core",
+  "tier": "dev",
+  "description": "The eight original development tasks (v1 fixtures with the v2 corrections).",
+  "fixture_version": 2,
+  "tasks": ["P1", "P2", "P3", "P4", "R1", "R2", "R3", "R4"]
+}
