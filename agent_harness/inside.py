@@ -2,8 +2,10 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
+import tarfile
 
 
 def mount_issues(mounts, secrets_present, devices):
@@ -154,6 +156,61 @@ def seed():
         path.chmod(0o755 if executable else 0o644)
 
 
+CARRY_FILES,CARRY_BYTES=8192,48*1024**2
+
+
+def carry_out(exclude):
+    """Write a tar of the workspace files the host does not already hold as text.
+
+    This is how build output and binaries reach the next command's fresh container.
+    Only regular files are taken. Statistics go to stderr as one JSON object."""
+    kept=size=skipped=0
+    with tarfile.open(fileobj=sys.stdout.buffer,mode="w|") as tar:
+        for root,dirs,files in os.walk(".",followlinks=False):
+            dirs[:]=sorted(d for d in dirs if stat.S_ISDIR(Path(root,d).lstat().st_mode))
+            for name in sorted(files):
+                path=Path(root,name)
+                info=path.lstat()
+                if not stat.S_ISREG(info.st_mode) or str(path) in exclude:
+                    continue
+                if kept>=CARRY_FILES or size+info.st_size>CARRY_BYTES:
+                    skipped+=1
+                    continue
+                member=tarfile.TarInfo(str(path))
+                member.size=info.st_size
+                member.mode=info.st_mode&0o777
+                member.mtime=int(info.st_mtime)
+                with path.open("rb") as f:
+                    tar.addfile(member,f)
+                kept+=1
+                size+=info.st_size
+    sys.stdout.buffer.flush()
+    sys.stderr.write(json.dumps({"files":kept,"bytes":size,"skipped":skipped}))
+
+
+def carry_in():
+    """Restore a carry_out tar into the fresh workspace. Seeded files are never replaced."""
+    count=0
+    with tarfile.open(fileobj=sys.stdin.buffer,mode="r|") as tar:
+        for member in tar:
+            parts=Path(member.name).parts
+            if (not member.isfile() or not parts or member.name.startswith("/")
+                    or ".." in parts or count>=CARRY_FILES):
+                continue
+            path=Path(*parts)
+            try:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+                with os.fdopen(fd,"wb") as out:
+                    shutil.copyfileobj(tar.extractfile(member),out)
+                os.chmod(path,member.mode&0o777)
+                os.utime(path,(member.mtime,member.mtime))
+                count+=1
+            except OSError:
+                continue
+    print(json.dumps({"files":count}))
+
+
 def inspect_seed():
     checks = inspect()
     if (checks.get("mount_issues") == [] and set(checks) == REQUIRED | {"mount_issues"}
@@ -169,6 +226,10 @@ if __name__=="__main__":
         print(json.dumps(inspect_seed()))
     elif sys.argv[1]=="seed":
         seed()
+    elif sys.argv[1]=="carry_out":
+        carry_out(set(json.load(sys.stdin)))
+    elif sys.argv[1]=="carry_in":
+        carry_in()
     elif sys.argv[1]=="collect":
         spec=json.load(sys.stdin)
         keep=isinstance(spec,dict)

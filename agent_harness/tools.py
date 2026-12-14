@@ -8,7 +8,16 @@ from collections.abc import Callable, Collection
 
 from .common import Clock, Record, Tree
 from .output import Capture, Logs, clip, fits, limits, page, result, wire
-from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace, scratch_ok
+from .sandbox import (
+    TOOL,
+    InvalidSnapshot,
+    Runner,
+    carry_in,
+    carry_out,
+    checked,
+    collect_workspace,
+    scratch_ok,
+)
 from .schema import SPECS, Reject, decode, parse
 from .snapshot import MAX_FILES, path_ok, validate
 
@@ -24,14 +33,33 @@ def invoke(
     deadline: float | None,
     clock: Clock = time.monotonic,
     scratch: Tree | None = None,
+    carry: bytes | None = None,
 ) -> tuple[Record, Tree]:
     """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host.
 
     With scratch (shell only), the session's scratch files are seeded beside the tree and
     the files the command leaves outside the approved set come back in execution["scratch"]
-    instead of invalidating the snapshot."""
+    instead of invalidating the snapshot.
+
+    With carry (shell only), the previous command's other workspace files (build output,
+    binaries) are restored first, and this command's are returned in execution["carry"].
+    The archive is opaque to the host and best effort: a failure drops it, nothing else."""
     seed = tree if scratch is None else {**tree, **scratch}
     with runner.container(timeout, "/host-secret", seed_tree=seed) as name:
+        if carry:
+            try:
+                carry_in(runner, name, carry)
+            except Exception:
+                carry = b""
+
+        def keep_workspace(names):
+            if carry is None:
+                return
+            try:
+                execution["carry"] = carry_out(runner, name, set(allowed) | set(names))
+            except Exception:
+                execution["carry"] = (b"", dict(files=0, bytes=0, skipped=0, failed=True))
+
         shell = tool == "bash"
         if shell != (capture is not None):
             raise ValueError("only shell commands require framed capture")
@@ -63,6 +91,7 @@ def invoke(
             else:
                 candidate, kept, dropped, more = collect_workspace(runner, name, allowed, True)
                 execution.update(scratch=kept, dropped=(dropped, more))
+                keep_workspace(kept)
         except InvalidSnapshot as invalid:
             if not shell:
                 raise
@@ -73,6 +102,7 @@ def invoke(
             )
             # The command finished. Keep its output and report why its changes were dropped.
             execution["discard"] = (code, discard_message(invalid))
+            keep_workspace(scratch or {})
             return execution, tree
     return execution, candidate
 
@@ -247,6 +277,8 @@ class Session:
         self.special = tuple(special) if special else None
         # Session-only files outside the approved set. None when the feature is off.
         self.scratch: Tree | None = {} if scratch else None
+        # Build output and binaries carried between shell commands, with scratch on.
+        self.carry: bytes | None = b"" if scratch else None
         self.deadline = deadline
         self.clock = clock
         self.logs = logs if logs is not None else Logs()
@@ -266,6 +298,8 @@ class Session:
     def close(self) -> None:
         with self.lock:
             self.logs.entries.clear()
+            if self.carry is not None:
+                self.carry = b""
             self.closed = True
 
     def dispatch(self, raw: str, specs=None) -> str:
@@ -389,16 +423,23 @@ class Session:
             self.deadline,
             self.clock,
             scratch=self.scratch if shell else None,
+            carry=self.carry if shell else None,
         )
         if capture is not None:
             discard = execution.get("discard")
+            restored: list[str] = []
             if discard is None:
                 touched = sorted(
                     path
                     for path in self.allowed - self.editable
                     if after.get(path) != self._tree.get(path)
                 )
-                if touched:
+                if touched and self.scratch is not None:
+                    # Put the read-only files back and accept the rest of the command.
+                    after = {k: v for k, v in after.items() if k not in touched}
+                    after.update({k: self._tree[k] for k in touched if k in self._tree})
+                    restored = touched
+                elif touched:
                     discard, after = ("protected_path", read_only_message(touched)), self._tree
             row = capture.finish(
                 execution["timeout"],
@@ -411,15 +452,24 @@ class Session:
                 row = discarded(row, *discard)
             elif "scratch" in execution:
                 self.scratch = execution["scratch"]
-                names, more = execution["dropped"]
-                if names or more:
-                    listed = ", ".join(names) + (f" and {more} more" if more and names else "")
-                    row = dict(
-                        row,
-                        content=row["content"]
-                        + "\nNot kept after this command (outside the approved set, and not small "
-                        "text): " + (listed or f"{more} files") + ".",
+            notes = []
+            if restored:
+                more = f" and {len(restored) - 8} more" if len(restored) > 8 else ""
+                notes.append(
+                    "Read-only files were put back as they were: "
+                    + ", ".join(restored[:8])
+                    + more
+                    + "."
+                )
+            if "carry" in execution:
+                self.carry, stats = execution["carry"]
+                if stats.get("failed") or stats["skipped"]:
+                    notes.append(
+                        "Build output from this command could not all be kept for the next "
+                        "command (limit 48 MiB and 8192 files)."
                     )
+            if notes:
+                row = dict(row, content=row["content"] + "\n" + " ".join(notes))
         elif execution["timeout"]:
             return result(
                 "timeout", "File operation discarded.", effective_timeout_s=execution["limit"]
