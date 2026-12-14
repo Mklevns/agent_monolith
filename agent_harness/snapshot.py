@@ -277,6 +277,15 @@ def snapshot(root: Path, rev: str, approved: Collection[str]) -> Tree:
         index.write_bytes((meta / "index").read_bytes())
         resolved_head = head_commit(meta)
         if resolved_head is None:
+            # Git installs a sentinel HEAD for reftable repositories. An unresolved
+            # files-backend ref must not send us back through local Git config.
+            table = meta / "reftable"
+            if (
+                table.is_symlink()
+                or not (table / "tables.list").is_file()
+                or (meta / "HEAD").read_text().strip() != "ref: refs/heads/.invalid"
+            ):
+                raise ValueError("unresolved HEAD")
             resolved_head = git(root, "rev-parse", "--verify", "HEAD").strip().decode()
         if resolved_head != rev:
             raise ValueError("requested commit must match HEAD")

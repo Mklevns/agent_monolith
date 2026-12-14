@@ -99,6 +99,15 @@ class Correctness(unittest.TestCase):
         self.assertIn(b"FAILED test_tail_marker", stdout)
         self.assertEqual(stderr, err)
 
+    def test_stderr_starts_just_before_log_limit(self):
+        capture = Capture(Logs(per_call=sandbox.LOG_LIMIT))
+        for kind, chunk in [(1, b"a" * 32768), (1, b"b" * 32767), (2, b"failure details\n")]:
+            capture.feed(struct.pack(">BI", kind, len(chunk)) + chunk)
+        stdout, stderr, omitted = sandbox.bounded_streams(capture)
+        self.assertEqual(stderr, b"failure details\n")
+        self.assertEqual(len(stdout) + len(stderr), sandbox.LOG_LIMIT)
+        self.assertEqual(omitted, len(stderr) - 1)
+
     def test_notes_session_enforces_deadline(self):
         session = interventions.NotesSession(
             FixtureRunner(), {"a": [False, "ok"]}, {"a"}, deadline=10.0, clock=lambda: 10.0
@@ -145,6 +154,18 @@ class Correctness(unittest.TestCase):
             (meta / "HEAD").symlink_to("packed-refs")
             with self.assertRaisesRegex(ValueError, "linked HEAD"):
                 snapshot.head_commit(meta)
+
+    def test_unresolved_files_head_avoids_local_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            snapshot.init(repo)
+            snapshot.materialize(repo, {"a.txt": [False, "hi\n"]})
+            rev = snapshot.commit(repo)
+            (repo / ".git/refs/heads/main").unlink()
+            with patch.object(snapshot, "git", wraps=snapshot.git) as git:
+                with self.assertRaisesRegex(ValueError, "unresolved HEAD"):
+                    snapshot.snapshot(repo, rev, {"a.txt"})
+                self.assertFalse(any(call.args[0] == repo for call in git.call_args_list))
 
     def test_recover_without_publishing(self):
         with tempfile.TemporaryDirectory() as tmp:

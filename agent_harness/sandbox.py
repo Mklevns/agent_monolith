@@ -119,8 +119,9 @@ def bounded_streams(capture: Capture) -> tuple[bytes, bytes, int]:
     alloc = [len(stream) for stream in capture.streams]
     for idx in (0, 1):
         other = 1 - idx
-        if capture.totals[idx] > alloc[idx] and alloc[idx] == 0:
-            give = min(len(capture.stream_tails[idx]), max(0, alloc[other] - 4096))
+        shortfall = len(capture.stream_tails[idx]) - alloc[idx]
+        if shortfall > 0:
+            give = min(shortfall, max(0, alloc[other] - 4096))
             alloc[other] -= give
             alloc[idx] += give
     out: list[bytes] = []
