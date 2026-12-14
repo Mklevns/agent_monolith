@@ -57,7 +57,8 @@ int main(int argc, char **argv) {
                 reply = R"({"error":"multi-line route response"})";
             else
                 reply = std::move(r->data);
-            if (r->on_complete) r->on_complete();
+            // The pinned server_http_res supplies a no-op virtual method by default.
+            r->on_complete();
             std::cout << reply << std::endl;
         } catch (const std::exception &e) {
             std::cout << json{{"error",e.what()}}.dump() << std::endl;
