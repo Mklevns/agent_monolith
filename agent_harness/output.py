@@ -1,6 +1,7 @@
 """Canonical result serialization, run-scoped logs and bounded output."""
 
 import json
+import re
 import secrets
 import struct
 from contextlib import contextmanager
@@ -11,6 +12,9 @@ CHARS, TOKENS = 4000, 1200
 CALL_BYTES, RUN_BYTES = 2 << 20, 16 << 20
 
 
+HIDDEN = re.compile("[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]")
+
+
 def wire(obj, special=None):
     """Serialize a value that will be placed in the prompt.
 
@@ -19,10 +23,13 @@ def wire(obj, special=None):
     tokens (gguf.special_tokens) only those strings are broken, so code keeps its
     <, > and -> as written.
     """
-    # ASCII JSON preserves control bytes as escape sequences, including C1 and bidi.
+    # Printable Unicode stays readable. JSON already escapes C0 controls. HIDDEN adds
+    # the characters that could hide or reorder text: DEL, C1, bidi controls, line and
+    # paragraph separators, the byte-order mark and lone surrogates.
     text = json.dumps(
-        obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+        obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
     )
+    text = HIDDEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
     if special:
         guarded = break_tokens(text, special)
         if guarded is not None:
