@@ -162,6 +162,25 @@ class Correctness(unittest.TestCase):
         self.assertEqual(row["error_code"], "budget_exhausted")
         self.assertIsNone(session.note)
 
+    def test_notes_share_command_budget_boundary(self):
+        clock = Mock(return_value=9.0)
+        session = interventions.NotesSession(FixtureRunner(), {}, set(), deadline=10.0, clock=clock)
+        note = interventions.NOTE
+        session.dispatch(choice(1, "write_file", path=note, content="original"))
+        self.assertEqual(session.note, "original")
+        clock.return_value = 9.01
+        for i, (tool, args) in enumerate(
+            [
+                ("read_file", {"start": 1, "end": 1}),
+                ("edit_file", {"old": "original", "new": "changed"}),
+                ("write_file", {"content": "changed"}),
+            ],
+            2,
+        ):
+            row = json.loads(session.dispatch(choice(i, tool, path=note, **args)))
+            self.assertEqual(row["error_code"], "budget_exhausted")
+            self.assertEqual(session.note, "original")
+
     def test_rebuild_skips_short_payloads(self):
         from agent_harness.benchmarks.probes import scripted, user
 
@@ -171,8 +190,11 @@ class Correctness(unittest.TestCase):
             msg["tool_calls"][0]["id"] = f"c{i}"
             content = "short error message 30 chars!" if i == 0 else "y" * 500
             messages.extend([msg, dict(role="tool", tool_call_id=f"c{i}", content=content)])
-        # Target allows keeping message 0 untouched while stubbing message 1.
         base_size = len(json.dumps(messages))
+        self.assertEqual(
+            interventions.rebuild(messages, lambda m: len(json.dumps(m)), base_size), messages
+        )
+        # Target allows keeping message 0 untouched while stubbing message 1.
         reduced = interventions.rebuild(messages, lambda m: len(json.dumps(m)), base_size - 200)
         self.assertEqual(reduced[2]["content"], "short error message 30 chars!")
         self.assertTrue(reduced[4]["content"].startswith("[old result "))
@@ -198,6 +220,54 @@ class Correctness(unittest.TestCase):
             (meta / "HEAD").symlink_to("packed-refs")
             with self.assertRaisesRegex(ValueError, "linked HEAD"):
                 snapshot.head_commit(meta)
+
+    def test_symbolic_branch_ignores_local_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tree = {"a.txt": [False, "hi\n"]}
+            snapshot.init(repo)
+            snapshot.materialize(repo, tree)
+            rev = snapshot.commit(repo)
+            meta = repo / ".git"
+            (meta / "HEAD").write_text("ref: refs/heads/alias\n")
+            alias = meta / "refs/heads/alias"
+            alias.write_text("ref: refs/heads/main\n")
+            (meta / "config").write_text("[invalid config\n")
+            self.assertEqual(snapshot.snapshot(repo, rev, set(tree)), tree)
+            (meta / "refs/heads/main").unlink()
+            (meta / "packed-refs").write_bytes(
+                b"0" * 40 + b" refs/heads/other-\xff\n" + rev.encode() + b" refs/heads/main\n"
+            )
+            self.assertEqual(snapshot.snapshot(repo, rev, set(tree)), tree)
+            alias.write_text("ref: refs/heads/alias\n")
+            self.assertIsNone(snapshot.head_commit(meta))
+
+    def test_linked_reference_components_rejected(self):
+        for name in ("refs", "refs/heads", "refs/heads/main", "packed-refs"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                meta = Path(tmp)
+                (meta / "HEAD").write_text("ref: refs/heads/main\n")
+                path = meta / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to("missing")
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    snapshot.head_commit(meta)
+
+    def test_reftable_fallback_requires_real_listing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = Path(tmp) / ".git"
+            table = meta / "reftable"
+            table.mkdir(parents=True)
+            (meta / "HEAD").write_text("ref: refs/heads/.invalid\n")
+            listing = table / "tables.list"
+            listing.symlink_to(meta / "HEAD")
+            with patch.object(snapshot, "git", return_value=b"a" * 40) as git:
+                self.assertIsNone(snapshot.head_commit(meta))
+                git.assert_not_called()
+                listing.unlink()
+                listing.touch()
+                self.assertEqual(snapshot.head_commit(meta), "a" * 40)
+                git.assert_called_once_with(meta.parent, "rev-parse", "--verify", "HEAD")
 
     def test_unresolved_files_head_avoids_local_git(self):
         with tempfile.TemporaryDirectory() as tmp:

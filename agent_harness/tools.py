@@ -215,13 +215,17 @@ class Session:
                 )
             return wire(clip(row, self.counter))
 
-    def execute(self, tool: str, args: Record) -> tuple[Record, Tree]:
-        shell = tool == "bash"
+    def command_timeout(self, args: Record) -> int:
         timeout = min(600, args.get("timeout_s", 60))
         if self.deadline is not None:
             timeout = min(timeout, int(self.deadline - self.clock()))
         if timeout < 1:
             raise Reject("budget_exhausted", "No command time remains.")
+        return timeout
+
+    def execute(self, tool: str, args: Record) -> tuple[Record, Tree]:
+        shell = tool == "bash"
+        timeout = self.command_timeout(args)
         if tool == "read_file" and args["path"].startswith("log://"):
             return self.logs.read(args, self.counter), self._tree
         if not shell:

@@ -72,8 +72,7 @@ class NotesSession(Session):
     def execute(self, tool, args):
         if tool == "bash" or args.get("path") != NOTE:
             return super().execute(tool, args)
-        if self.deadline is not None and int(self.deadline - self.clock()) < 1:
-            raise Reject("budget_exhausted", "No command time remains.")
+        self.command_timeout(args)
         workspace: Tree = {} if self.note is None else {NOTE: [False, self.note]}
         changed, row = expected_tree(workspace, tool, args)
         if tool == "read_file":
@@ -139,10 +138,15 @@ def rebuild(messages, count, target):
     buf = list(messages)
     indices = [i for i, m in enumerate(buf) if m["role"] == "tool"]
     for i in indices:
+        calls = buf[i - 1].get("tool_calls") if i else None
         ensure(
             i > 0
             and buf[i - 1]["role"] == "assistant"
-            and buf[i - 1]["tool_calls"][0]["id"] == buf[i]["tool_call_id"],
+            and isinstance(calls, list)
+            and len(calls) == 1
+            and isinstance(calls[0], dict)
+            and "id" in calls[0]
+            and calls[0]["id"] == buf[i].get("tool_call_id"),
             "unpaired history",
         )
     old = indices[:-6]
@@ -161,7 +165,10 @@ def rebuild(messages, count, target):
         removed = {j for i in old[: max(0, n - len(keys))] for j in (i - 1, i)}
         return [stubs[i] if i in replacements else m for i, m in enumerate(buf) if i not in removed]
 
-    lo, hi = 0, len(keys) + len(old)
+    if not old:
+        return buf
+    # Zero reductions is a valid answer when the original history already fits.
+    lo, hi = -1, len(keys) + len(old)
     while hi - lo > 1:
         mid = (lo + hi) // 2
         if count(candidate(mid)) <= target:
