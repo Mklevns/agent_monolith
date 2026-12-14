@@ -18,6 +18,54 @@ from agent_harness.output import Capture, Logs
 from agent_harness.tools import Session
 
 
+class ImageCache(unittest.TestCase):
+    def test_reuse_prune_and_host_checks(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = sandbox.Runner(Path(root))
+            archive = Path(root) / "image.tar"
+            archive.touch()
+            key = sandbox.digest(archive)
+            security = dict(rootless=True, selinuxEnabled=True, seccompEnabled=True)
+            first, second = "a" * 64, "b" * 64
+            present = set()
+
+            def pod(*args, **kwargs):
+                result = dict(code=0, timeout=False, omitted=0, stdout="", stderr="")
+                if args[0] == "info":
+                    result["stdout"] = json.dumps(dict(host=dict(security=security, cgroupVersion="v2")))
+                elif args[0] == "import":
+                    result["stdout"] = "sha256:" + (first if not present else second)
+                else:
+                    self.assertEqual(args[:2], ("image", "exists"))
+                    result["code"] = int(args[2] not in present)
+                return result
+
+            with patch.object(runner, "pod", side_effect=pod) as calls, patch.object(
+                sandbox.os, "getuid", return_value=1000
+            ), patch.object(Path, "read_text", autospec=True, side_effect=self.read_host):
+                self.assertEqual(runner.prepare(archive), first)
+                present.add(first)
+                self.assertEqual(runner.prepare(archive, archive_sha=key), first)
+                self.assertEqual(runner.image, first)
+                self.assertEqual(sum(c.args[0] == "import" for c in calls.call_args_list), 1)
+                for field in security:
+                    security[field] = False
+                    with self.assertRaisesRegex(RuntimeError, "rootless"):
+                        runner.prepare(archive, archive_sha=key)
+                    security[field] = True
+                present.remove(first)
+                present.add(second)
+                self.assertEqual(runner.prepare(archive), second)
+            self.assertEqual(json.loads((runner.state / "images.json").read_text())[key], second)
+
+    original_read = staticmethod(Path.read_text)
+
+    def read_host(self, path, **kwargs):
+        if str(path) == "/sys/fs/selinux/enforce":
+            return "1"
+        return self.original_read(path, **kwargs)
+
+
 class Commands(unittest.TestCase):
     def test_visible_and_routable(self):
         out = StringIO()

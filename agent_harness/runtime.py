@@ -197,10 +197,12 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
         runner.state, model, identity, force_hash=strict or "model_sha256" in pins
     )
     check_pins(actual, {k: v for k, v in pins.items() if k in actual})
+    archive_sha = actual["rootfs_sha256"]
     if benchmark_image is not None:
         archive, expected = benchmark_image
         ensure(digest(archive) == expected, "M4 archive mismatch")
-    image = runner.prepare(archive)
+        archive_sha = expected
+    image = runner.prepare(archive, archive_sha=archive_sha)
     if strict:
         actual.update(qualify(gpu_memory()))
     else:

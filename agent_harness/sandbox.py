@@ -14,7 +14,8 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .common import Record, Tree, ensure
+from .cache import load_cache, remember
+from .common import Record, Tree, digest, ensure
 from .journal import publish, sync_dir
 from .output import Capture, Logs
 from .schema import decode
@@ -247,7 +248,8 @@ class Runner:
             sink,
         )
 
-    def prepare(self, archive: Path) -> str:
+    def prepare(self, archive: Path, *, archive_sha: str | None = None) -> str:
+        self.image = None
         info = json.loads(checked(self.pod("info", "--format=json")))
         host = info["host"]
         security = host["security"]
@@ -260,11 +262,24 @@ class Runner:
             or Path("/sys/fs/selinux/enforce").read_text().strip() != "1"
         ):
             raise RuntimeError("rootless, SELinux enforcement, seccomp and cgroup v2 required")
+        if archive_sha is None:
+            archive_sha = digest(archive)
+        ensure(re.fullmatch("[0-9a-f]{64}", archive_sha), "invalid archive hash")
+        path = self.state / "images.json"
+        cache = load_cache(path)
+        cached = cache.get(archive_sha)
+        if isinstance(cached, str) and re.fullmatch("[0-9a-f]{64}", cached):
+            result = self.pod("image", "exists", cached, timeout=5)
+            if result["code"] == 0 and not result["timeout"]:
+                remember(path, cache, archive_sha, cached, 16)
+                self.image = cached
+                return cached
         image = checked(self.pod("import", str(archive.resolve()), timeout=180)).removeprefix(
             "sha256:"
         )
         if not re.fullmatch("[0-9a-f]{64}", image):
             raise RuntimeError("missing imported image ID")
+        remember(path, cache, archive_sha, image, 16)
         self.image = image
         return image
 
