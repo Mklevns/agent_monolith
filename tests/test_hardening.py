@@ -32,7 +32,9 @@ class ImageCache(unittest.TestCase):
             def pod(*args, **kwargs):
                 result = dict(code=0, timeout=False, omitted=0, stdout="", stderr="")
                 if args[0] == "info":
-                    result["stdout"] = json.dumps(dict(host=dict(security=security, cgroupVersion="v2")))
+                    result["stdout"] = json.dumps(
+                        dict(host=dict(security=security, cgroupVersion="v2"))
+                    )
                 elif args[0] == "import":
                     result["stdout"] = "sha256:" + (first if not present else second)
                 else:
@@ -40,9 +42,11 @@ class ImageCache(unittest.TestCase):
                     result["code"] = int(args[2] not in present)
                 return result
 
-            with patch.object(runner, "pod", side_effect=pod) as calls, patch.object(
-                sandbox.os, "getuid", return_value=1000
-            ), patch.object(Path, "read_text", autospec=True, side_effect=self.read_host):
+            with (
+                patch.object(runner, "pod", side_effect=pod) as calls,
+                patch.object(sandbox.os, "getuid", return_value=1000),
+                patch.object(Path, "read_text", autospec=True, side_effect=self.read_host),
+            ):
                 self.assertEqual(runner.prepare(archive), first)
                 present.add(first)
                 self.assertEqual(runner.prepare(archive, archive_sha=key), first)
@@ -114,6 +118,49 @@ class Commands(unittest.TestCase):
 
 
 class Isolation(unittest.TestCase):
+    def test_inspect_seed_requires_every_control(self):
+        self.assertEqual(inside.REQUIRED, sandbox.REQUIRED)
+        good = dict.fromkeys(sandbox.REQUIRED, True)
+        good["mount_issues"] = []
+        cases = [dict(good, mount_issues=["unexpected"]), {}, dict(good, extra=True)]
+        for field in sandbox.REQUIRED:
+            cases.extend(
+                [dict(good, **{field: False}), {k: v for k, v in good.items() if k != field}]
+            )
+        with patch.object(inside, "seed") as seed:
+            for checks in cases:
+                with patch.object(inside, "inspect", return_value=checks):
+                    self.assertEqual(inside.inspect_seed(), checks)
+            seed.assert_not_called()
+            with patch.object(inside, "inspect", return_value=good):
+                self.assertEqual(inside.inspect_seed(), good)
+            seed.assert_called_once_with()
+
+    def test_remove_confirmation_and_transport_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            runner = sandbox.Runner(Path(td))
+            name = "ah-m1-" + "a" * 32
+            labels = {"io.agent-harness.phase1": "managed", sandbox.OWNER: runner.owner}
+            ok = dict(code=0, timeout=False, omitted=0, stdout=json.dumps(labels), stderr="")
+            for code in (0, 1):
+                runner.journal.write_text(name)
+                runner.pod = Mock(side_effect=[ok, ok, dict(ok, code=code)])
+                if code:
+                    runner.remove(name)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                        runner.remove(name)
+                self.assertEqual(runner.journal.exists(), not code)
+                self.assertEqual(
+                    [c.args[0] for c in runner.pod.call_args_list], ["container", "rm", "container"]
+                )
+            runner.journal.write_text(name)
+            runner.pod = Mock(return_value=dict(ok, code=125, stderr="transport error"))
+            with self.assertRaisesRegex(RuntimeError, "transport error"):
+                runner.remove(name)
+            self.assertTrue(runner.journal.exists())
+            runner.pod.assert_called_once()
+
     def test_limits(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -176,7 +223,7 @@ class Isolation(unittest.TestCase):
             runner.journal.write_text(name)
             reply = dict(code=0, timeout=False, omitted=0, stdout="")
             labels = {"io.agent-harness.phase1": "managed", sandbox.OWNER: "other"}
-            runner.pod = Mock(side_effect=[reply, dict(reply, stdout=json.dumps(labels))])
+            runner.pod = Mock(side_effect=[dict(reply, stdout=json.dumps(labels))])
             with self.assertRaisesRegex(RuntimeError, "unrelated"):
                 with runner.lock():
                     self.fail("cross-checkout cleanup")
@@ -185,7 +232,6 @@ class Isolation(unittest.TestCase):
             del labels[sandbox.OWNER]
             runner.pod = Mock(
                 side_effect=[
-                    reply,
                     dict(reply, stdout=json.dumps(labels)),
                     reply,
                     dict(reply, code=1),
@@ -205,6 +251,14 @@ class Isolation(unittest.TestCase):
                     self.assertEqual(runner.journal.read_text(), args[args.index("--name") + 1])
                     self.assertGreaterEqual(sync.call_count, 2)
                     raise RuntimeError("startup failed")
+                if args[:2] == ("container", "inspect"):
+                    return dict(
+                        code=125,
+                        timeout=False,
+                        omitted=0,
+                        stdout="",
+                        stderr=f'Error: no such container "{args[-1]}"',
+                    )
                 return dict(code=int(args[0] == "container"), timeout=False, omitted=0, stdout="")
 
             runner.pod = pod

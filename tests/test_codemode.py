@@ -3,7 +3,6 @@
 import json
 import sys
 import unittest
-from contextlib import chdir, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -28,11 +27,8 @@ class ScriptRunner(FixtureRunner):
 
     env = {"PATH": "/usr/bin:/bin"}
 
-    @contextmanager
-    def container(self, *args, marker=True):
-        self.starts += 1
-        with TemporaryDirectory() as td, chdir(td):
-            yield "fixture"
+    def container(self, *args, marker=True, seed_tree=None):
+        return super().container(*args, seed_tree=seed_tree)
 
     def script_argv(self, name):
         assert name == "fixture"

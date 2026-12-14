@@ -129,7 +129,7 @@ def bounded_streams(capture: Capture) -> tuple[bytes, bytes, int]:
         else:
             # Very small quotas may only have space for the final diagnostic.
             suffix = bytes(tail[-keep:])
-            out.append(bytes(stream[:keep - len(suffix)]) + suffix)
+            out.append(bytes(stream[: keep - len(suffix)]) + suffix)
     omitted = sum(capture.totals) - len(out[0]) - len(out[1])
     return out[0], out[1], omitted
 
@@ -287,22 +287,17 @@ class Runner:
         if not re.fullmatch("ah-m1-[0-9a-f]{32}", name):
             raise RuntimeError("invalid recovery record")
         start = time.monotonic()
-        status = self.pod("container", "exists", name, timeout=2)
-        if status["timeout"] or status["code"] not in (0, 1):
-            raise RuntimeError("unable to verify container state")
-        if status["code"] == 0:
-            labels = decode(
-                checked(
-                    self.pod(
-                        "container",
-                        "inspect",
-                        "--format",
-                        "{{json .Config.Labels}}",
-                        name,
-                        timeout=2,
-                    )
-                )
-            )
+        status = self.pod(
+            "container", "inspect", "--format", "{{json .Config.Labels}}", name, timeout=2
+        )
+        missing = (
+            status["code"] in (1, 125)
+            and not status["timeout"]
+            and not status["omitted"]
+            and status["stderr"].strip() == f'Error: no such container "{name}"'
+        )
+        if not missing:
+            labels = decode(checked(status))
             # Only a durable marker can identify a legacy, unscoped container.
             marker = self.journal.exists() and self.journal.read_text().strip() == name
             if labels.get("io.agent-harness.phase1") != "managed" or not (
@@ -360,7 +355,13 @@ class Runner:
 
     @contextmanager
     def container(
-        self, timeout: int, canary: str, memory_mb: int = 1024, *, marker: bool = True
+        self,
+        timeout: int,
+        canary: str,
+        memory_mb: int = 1024,
+        *,
+        marker: bool = True,
+        seed_tree: Tree | None = None,
     ) -> Iterator[str]:
         """marker=False is for the code-mode script container, which lives while tool
         containers start and stop inside it. It carries the owner label, so reap()
@@ -376,7 +377,19 @@ class Runner:
         try:
             start = time.monotonic()
             checked(self.pod(*args))
-            checks = json.loads(checked(self.pod("exec", name, *HELPER, "inspect", str(canary))))
+            if seed_tree is None:
+                response = self.pod("exec", name, *HELPER, "inspect", str(canary))
+            else:
+                response = self.pod(
+                    "exec",
+                    "-i",
+                    name,
+                    *HELPER,
+                    "inspect_seed",
+                    str(canary),
+                    data=json.dumps(seed_tree).encode(),
+                )
+            checks = json.loads(checked(response))
             issues = checks.pop("mount_issues", None)
             metric.update(checks=checks, startup_s=time.monotonic() - start, mount_issues=issues)
             if issues:
@@ -415,8 +428,7 @@ class Runner:
         validate(tree, allowed)
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
             raise ValueError("argv required")
-        with self.container(timeout, canary) as name:
-            checked(self.pod("exec", "-i", name, *HELPER, "seed", data=json.dumps(tree).encode()))
+        with self.container(timeout, canary, seed_tree=tree) as name:
             capture = Capture(Logs(per_call=LOG_LIMIT), expect_start=True)
             outer = self.pod(
                 "exec",

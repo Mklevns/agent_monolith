@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection
 
 from .common import Clock, Record, Tree
 from .output import Capture, Logs, clip, fits, page, result, wire
-from .sandbox import HELPER, TOOL, InvalidSnapshot, Runner, checked, collect_workspace
+from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace
 from .schema import SPECS, Reject, decode, parse
 from .snapshot import MAX_FILES, path_ok, validate
 
@@ -25,8 +25,7 @@ def invoke(
     clock: Clock = time.monotonic,
 ) -> tuple[Record, Tree]:
     """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host."""
-    with runner.container(timeout, "/host-secret") as name:
-        checked(runner.pod("exec", "-i", name, *HELPER, "seed", data=json.dumps(tree).encode()))
+    with runner.container(timeout, "/host-secret", seed_tree=tree) as name:
         shell = tool == "bash"
         if shell != (capture is not None):
             raise ValueError("only shell commands require framed capture")
