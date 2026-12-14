@@ -226,33 +226,44 @@ def head_commit(meta: Path) -> str | None:
         raise ValueError("linked HEAD")
     if not head.is_file():
         return None
-    raw = head.read_text(encoding="utf-8").strip()
-    if re.fullmatch("[a-f0-9]{40}", raw):
-        return raw
-    if not raw.startswith("ref: "):
+    raw = head.read_bytes().strip()
+    if raw == b"ref: refs/heads/.invalid":
+        # Git writes this sentinel for reftable. Never consult repository-local
+        # configuration to resolve an ordinary missing or malformed files ref.
+        table = meta / "reftable"
+        listing = table / "tables.list"
+        if table.is_symlink() or listing.is_symlink() or not listing.is_file():
+            return None
+        return git(meta.parent, "rev-parse", "--verify", "HEAD").strip().decode()
+
+    # Follow symbolic branches as well as HEAD, bounded like Git's ref resolver.
+    for _ in range(5):
+        if re.fullmatch(rb"[a-f0-9]{40}", raw):
+            return raw.decode("ascii")
+        if not raw.startswith(b"ref: "):
+            return None
+        ref = raw[5:].strip()
+        parts = ref.split(b"/")
+        if not ref.startswith(b"refs/") or any(p in (b"", b".", b"..") for p in parts):
+            return None
+        current = meta
+        for part in parts:
+            current = current / os.fsdecode(part)
+            if current.is_symlink():
+                raise ValueError("linked ref: " + os.fsdecode(ref))
+        if current.is_file():
+            raw = current.read_bytes().strip()
+            continue
+        packed = meta / "packed-refs"
+        if packed.is_symlink():
+            raise ValueError("linked packed-refs")
+        if packed.is_file():
+            with packed.open("rb") as refs:
+                for line in refs:
+                    oid, _, name = line.rstrip(b"\r\n").partition(b" ")
+                    if name == ref and re.fullmatch(rb"[a-f0-9]{40}", oid):
+                        return oid.decode("ascii")
         return None
-    ref = raw[5:].strip()
-    parts = ref.split("/")
-    if not ref.startswith("refs/") or any(p in ("", ".", "..") for p in parts):
-        return None
-    current = meta
-    for part in parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError("linked ref: " + ref)
-    if current.is_file():
-        oid = current.read_text(encoding="utf-8").strip()
-        return oid if re.fullmatch("[a-f0-9]{40}", oid) else None
-    packed = meta / "packed-refs"
-    if packed.is_symlink():
-        raise ValueError("linked packed-refs")
-    if packed.is_file():
-        for line in packed.read_text(encoding="utf-8").splitlines():
-            if not line or line.startswith(("#", "^")):
-                continue
-            oid, _, name = line.partition(" ")
-            if name == ref and re.fullmatch("[a-f0-9]{40}", oid):
-                return oid
     return None
 
 
@@ -277,7 +288,7 @@ def snapshot(root: Path, rev: str, approved: Collection[str]) -> Tree:
         index.write_bytes((meta / "index").read_bytes())
         resolved_head = head_commit(meta)
         if resolved_head is None:
-            resolved_head = git(root, "rev-parse", "--verify", "HEAD").strip().decode()
+            raise ValueError("unresolved HEAD")
         if resolved_head != rev:
             raise ValueError("requested commit must match HEAD")
 

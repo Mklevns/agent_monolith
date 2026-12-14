@@ -72,7 +72,7 @@ agent-harness phase3 --self-test
 
 ## Run a task
 
-Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot driver with a 32,768-token context. Rerun Phase 2 to refresh a cached image after updating system packages or helpers.
+Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot driver with a 32,768-token context. Without a rootfs pin, production checks the cached archive against the installed helpers and rebuilds it when either helper changes. The first check can read the tar directly. Later checks use the archive and helper hashes in `.m1-cache/phase2.helpers.json`. A rootfs pin or strict benchmark run rejects a mismatched cached image without replacing it. Rerun Phase 2 after system package updates or to requalify a changed helper.
 
 | Production option | Behavior |
 |---|---|

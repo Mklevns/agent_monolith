@@ -83,6 +83,50 @@ class Correctness(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "link"):
                 inside.collect(set())
 
+    def test_nested_skipped_entries_checked_before_pruning(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("src").mkdir()
+            Path("target").mkdir()
+            Path("target/artifact").touch()
+            for name in sorted(inside.SKIP):
+                path = Path("src", name)
+                for kind in ("dangling", "hardlink", "fifo"):
+                    with self.subTest(name=name, kind=kind):
+                        if kind == "dangling":
+                            path.symlink_to("missing")
+                        elif kind == "hardlink":
+                            os.link("target/artifact", path)
+                        else:
+                            os.mkfifo(path)
+                        with self.assertRaisesRegex(ValueError, "link or special file"):
+                            inside.collect(set())
+                        path.unlink()
+
+    def test_late_stream_retains_prefix_and_suffix(self):
+        for first in (1, 2):
+            for late_size in (2049, 4096, 4097, 80000):
+                with self.subTest(first=first, late_size=late_size):
+                    cap = Capture(Logs(per_call=sandbox.LOG_LIMIT))
+                    early = b"early" + b"a" * 80000 + b"done"
+                    late = b"late" + b"b" * (late_size - 8) + b"fail"
+                    for kind, body in ((first, early), (3 - first, late)):
+                        for pos in range(0, len(body), 1001):
+                            chunk = body[pos : pos + 1001]
+                            frame = struct.pack(">BI", kind, len(chunk)) + chunk
+                            cap.feed(frame[:3])
+                            cap.feed(frame[3:])
+                    stdout, stderr, omitted = sandbox.bounded_streams(cap)
+                    streams = (stdout, stderr)
+                    self.assertEqual(len(stdout) + len(stderr), sandbox.LOG_LIMIT)
+                    self.assertEqual(omitted, len(early) + late_size - sandbox.LOG_LIMIT)
+                    self.assertTrue(streams[first - 1].startswith(b"early"))
+                    self.assertTrue(streams[first - 1].endswith(b"done"))
+                    recovered = streams[2 - first]
+                    if late_size <= 4096:
+                        self.assertEqual(recovered, late)
+                    else:
+                        self.assertEqual(recovered, late[:2043] + b"\n...\n" + late[-2048:])
+
     def test_verification_preserves_head_and_tail(self):
         capture = Capture(Logs(per_call=sandbox.LOG_LIMIT))
         head = b"START\n" + b"a" * 80000 + b"\nFAILED test_tail_marker\n"
@@ -99,6 +143,15 @@ class Correctness(unittest.TestCase):
         self.assertIn(b"FAILED test_tail_marker", stdout)
         self.assertEqual(stderr, err)
 
+    def test_stderr_starts_just_before_log_limit(self):
+        capture = Capture(Logs(per_call=sandbox.LOG_LIMIT))
+        for kind, chunk in [(1, b"a" * 32768), (1, b"b" * 32767), (2, b"failure details\n")]:
+            capture.feed(struct.pack(">BI", kind, len(chunk)) + chunk)
+        stdout, stderr, omitted = sandbox.bounded_streams(capture)
+        self.assertEqual(stderr, b"failure details\n")
+        self.assertEqual(len(stdout) + len(stderr), sandbox.LOG_LIMIT)
+        self.assertEqual(omitted, len(stderr) - 1)
+
     def test_notes_session_enforces_deadline(self):
         session = interventions.NotesSession(
             FixtureRunner(), {"a": [False, "ok"]}, {"a"}, deadline=10.0, clock=lambda: 10.0
@@ -109,6 +162,25 @@ class Correctness(unittest.TestCase):
         self.assertEqual(row["error_code"], "budget_exhausted")
         self.assertIsNone(session.note)
 
+    def test_notes_share_command_budget_boundary(self):
+        clock = Mock(return_value=9.0)
+        session = interventions.NotesSession(FixtureRunner(), {}, set(), deadline=10.0, clock=clock)
+        note = interventions.NOTE
+        session.dispatch(choice(1, "write_file", path=note, content="original"))
+        self.assertEqual(session.note, "original")
+        clock.return_value = 9.01
+        for i, (tool, args) in enumerate(
+            [
+                ("read_file", {"start": 1, "end": 1}),
+                ("edit_file", {"old": "original", "new": "changed"}),
+                ("write_file", {"content": "changed"}),
+            ],
+            2,
+        ):
+            row = json.loads(session.dispatch(choice(i, tool, path=note, **args)))
+            self.assertEqual(row["error_code"], "budget_exhausted")
+            self.assertEqual(session.note, "original")
+
     def test_rebuild_skips_short_payloads(self):
         from agent_harness.benchmarks.probes import scripted, user
 
@@ -118,8 +190,11 @@ class Correctness(unittest.TestCase):
             msg["tool_calls"][0]["id"] = f"c{i}"
             content = "short error message 30 chars!" if i == 0 else "y" * 500
             messages.extend([msg, dict(role="tool", tool_call_id=f"c{i}", content=content)])
-        # Target allows keeping message 0 untouched while stubbing message 1.
         base_size = len(json.dumps(messages))
+        self.assertEqual(
+            interventions.rebuild(messages, lambda m: len(json.dumps(m)), base_size), messages
+        )
+        # Target allows keeping message 0 untouched while stubbing message 1.
         reduced = interventions.rebuild(messages, lambda m: len(json.dumps(m)), base_size - 200)
         self.assertEqual(reduced[2]["content"], "short error message 30 chars!")
         self.assertTrue(reduced[4]["content"].startswith("[old result "))
@@ -145,6 +220,66 @@ class Correctness(unittest.TestCase):
             (meta / "HEAD").symlink_to("packed-refs")
             with self.assertRaisesRegex(ValueError, "linked HEAD"):
                 snapshot.head_commit(meta)
+
+    def test_symbolic_branch_ignores_local_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tree = {"a.txt": [False, "hi\n"]}
+            snapshot.init(repo)
+            snapshot.materialize(repo, tree)
+            rev = snapshot.commit(repo)
+            meta = repo / ".git"
+            (meta / "HEAD").write_text("ref: refs/heads/alias\n")
+            alias = meta / "refs/heads/alias"
+            alias.write_text("ref: refs/heads/main\n")
+            (meta / "config").write_text("[invalid config\n")
+            self.assertEqual(snapshot.snapshot(repo, rev, set(tree)), tree)
+            (meta / "refs/heads/main").unlink()
+            (meta / "packed-refs").write_bytes(
+                b"0" * 40 + b" refs/heads/other-\xff\n" + rev.encode() + b" refs/heads/main\n"
+            )
+            self.assertEqual(snapshot.snapshot(repo, rev, set(tree)), tree)
+            alias.write_text("ref: refs/heads/alias\n")
+            self.assertIsNone(snapshot.head_commit(meta))
+
+    def test_linked_reference_components_rejected(self):
+        for name in ("refs", "refs/heads", "refs/heads/main", "packed-refs"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                meta = Path(tmp)
+                (meta / "HEAD").write_text("ref: refs/heads/main\n")
+                path = meta / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to("missing")
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    snapshot.head_commit(meta)
+
+    def test_reftable_fallback_requires_real_listing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = Path(tmp) / ".git"
+            table = meta / "reftable"
+            table.mkdir(parents=True)
+            (meta / "HEAD").write_text("ref: refs/heads/.invalid\n")
+            listing = table / "tables.list"
+            listing.symlink_to(meta / "HEAD")
+            with patch.object(snapshot, "git", return_value=b"a" * 40) as git:
+                self.assertIsNone(snapshot.head_commit(meta))
+                git.assert_not_called()
+                listing.unlink()
+                listing.touch()
+                self.assertEqual(snapshot.head_commit(meta), "a" * 40)
+                git.assert_called_once_with(meta.parent, "rev-parse", "--verify", "HEAD")
+
+    def test_unresolved_files_head_avoids_local_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            snapshot.init(repo)
+            snapshot.materialize(repo, {"a.txt": [False, "hi\n"]})
+            rev = snapshot.commit(repo)
+            (repo / ".git/refs/heads/main").unlink()
+            with patch.object(snapshot, "git", wraps=snapshot.git) as git:
+                with self.assertRaisesRegex(ValueError, "unresolved HEAD"):
+                    snapshot.snapshot(repo, rev, {"a.txt"})
+                self.assertFalse(any(call.args[0] == repo for call in git.call_args_list))
 
     def test_recover_without_publishing(self):
         with tempfile.TemporaryDirectory() as tmp:

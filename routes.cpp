@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
     };
     std::string line;
     while (std::getline(std::cin, line)) {
+        std::string reply;
         try {
             auto j = json::parse(line);
             std::string op = j.at("op");
@@ -49,18 +50,23 @@ int main(int argc, char **argv) {
             server_http_req req{{}, {}, "", "", j.at("body").dump(), {}, stop};
             auto r = fn(req);
             if (!r) throw std::runtime_error("empty route response");
-            std::string reply;
             if (r->status < 200 || r->status >= 300)
                 reply = json{{"error","route failed"},{"status",r->status}}.dump();
+            else if (r->data.find_first_not_of(" \t") == std::string::npos)
+                reply = R"({"error":"empty route response"})";
             // Preserve duplicate keys for the strict Python decoder.
             else if (r->data.find_first_of("\r\n") != std::string::npos)
                 reply = R"({"error":"multi-line route response"})";
             else
                 reply = std::move(r->data);
-            if (r->on_complete) r->on_complete();
-            std::cout << reply << std::endl;
+            // The pinned server_http_res supplies a no-op virtual method by default.
+            r->on_complete();
         } catch (const std::exception &e) {
-            std::cout << json{{"error",e.what()}}.dump() << std::endl;
+            reply = json{{"error",e.what()}}.dump_safe();
+        } catch (...) {
+            reply = R"({"error":"unknown route failure"})";
         }
+        // Commit one frame only after the handler and completion hook have finished.
+        if (!(std::cout << reply << std::endl)) return 4;
     }
 }

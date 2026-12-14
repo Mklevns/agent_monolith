@@ -3,13 +3,38 @@
 import io
 import os
 import re
-import secrets
 import subprocess
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .common import digest
 from .journal import sync_dir
+
+
+def archive_path(path):
+    """Map system paths through the lib and lib64 symlinks in the rootfs."""
+    name = str(path).lstrip("/")
+    return "usr/" + name if name.startswith(("lib/", "lib64/")) else name
+
+
+@contextmanager
+def atomic_archive(target):
+    """Publish only a closed and synced archive, even when extending an existing tar."""
+    dest = Path(target)
+    with NamedTemporaryFile(
+        dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp", delete=False
+    ) as f:
+        tmp = Path(f.name)
+    try:
+        yield tmp
+        with tmp.open("rb") as built:
+            os.fsync(built.fileno())
+        os.replace(tmp, dest)
+        sync_dir(dest.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def build(target):
@@ -19,10 +44,7 @@ def build(target):
         src = Path(p).resolve(strict=True)
         if not src.is_file() or not src.is_relative_to("/usr"):
             raise ValueError(str(p))
-        name = str(dest or p).lstrip("/")
-        if name.startswith(("lib/", "lib64/")):
-            name = "usr/" + name
-        sources[name] = src
+        sources[archive_path(dest or p)] = src
 
     for tool in "python3 rustc bash gcc cc ld as cat head tail sleep ls rm mkdir cp env stat grep find sed sort cut true".split():
         add("/usr/bin/" + tool)
@@ -103,9 +125,7 @@ def build(target):
             raise ValueError(deps)
         for dep in re.findall(r"(/[^\s]+) \(0x", deps):
             add(dep)
-    dest = Path(target)
-    tmp = dest.with_name(f".{dest.name}.{secrets.token_hex(8)}.tmp")
-    try:
+    with atomic_archive(target) as tmp:
         with tarfile.open(tmp, "w") as tar:
 
             def entry(name, kind, mode, body=b"", link=""):
@@ -155,10 +175,4 @@ def build(target):
                 t.size = src.stat().st_size
                 with src.open("rb") as f:
                     tar.addfile(t, f)
-        with tmp.open("rb") as built:
-            os.fsync(built.fileno())
-        os.replace(tmp, dest)
-        sync_dir(dest.parent)
-    finally:
-        tmp.unlink(missing_ok=True)
-    return digest(dest)
+    return digest(Path(target))

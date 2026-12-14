@@ -1,7 +1,6 @@
 """Extend the pinned rootfs offline. No installation into the host interpreter."""
 
 import io
-import os
 import re
 import shutil
 import subprocess
@@ -10,17 +9,35 @@ import zipfile
 from pathlib import Path
 
 from ..common import digest, ensure, sha
+from ..image import archive_path, atomic_archive
 from .pins import PIN
 
 ROOT = Path(".m1-cache")
 IMAGE = ROOT / "phase4.tar"
 
 
+def purelib():
+    # Fedora defaults to /usr/local for installs, outside isolated Python's site dirs.
+    script = """
+import site, sys, sysconfig
+path = sysconfig.get_path("purelib", vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix})
+print(path if path in site.getsitepackages() else "")
+"""
+    path = subprocess.check_output(["/usr/bin/python3", "-I", "-c", script], text=True).strip()
+    ensure(Path(path).is_absolute(), "missing system Python purelib directory")
+    return path
+
+
 def build():
     base = ROOT / "phase2.tar"
     ensure(digest(base) == PIN["rootfs_sha256"], "unexpected M3 archive")
-    tmp = IMAGE.with_suffix(".building")
-    shutil.copyfile(base, tmp)
+    with atomic_archive(IMAGE) as tmp:
+        shutil.copyfile(base, tmp)
+        extend(tmp)
+    return digest(IMAGE)
+
+
+def extend(tmp):
     cargo = Path("/usr/bin/cargo")
     deps = subprocess.check_output(
         ["/usr/bin/ldd", cargo], env={"LC_ALL": "C", "PATH": "/usr/bin"}, text=True
@@ -42,26 +59,10 @@ def build():
 
         add("usr/bin/cargo", cargo.read_bytes(), 0o755)
         for dep in sorted(set(re.findall(r"(/[^\s]+) \(0x", deps))):
-            name = dep.lstrip("/")
-            if name.startswith(("lib/", "lib64/")):
-                name = "usr/" + name
+            name = archive_path(dep)
             if name not in names:
                 add(name, Path(dep).read_bytes(), 0o755)
-        site_packages = (
-            subprocess.check_output(
-                [
-                    "/usr/bin/python3",
-                    "-I",
-                    "-c",
-                    "import sysconfig; print(sysconfig.get_path('purelib'))",
-                ],
-                text=True,
-            )
-            .strip()
-            .lstrip("/")
-        )
-        if site_packages.startswith(("lib/", "lib64/")):
-            site_packages = "usr/" + site_packages
+        site_packages = archive_path(purelib())
         for line in Path("benchmarks/v1/wheels.sha256").read_text().splitlines():
             expected, wheel = line.split()
             data = (ROOT / "m4-wheels" / wheel).read_bytes()
@@ -70,5 +71,3 @@ def build():
                 for path in sorted(z.namelist()):
                     if not path.endswith("/"):
                         add(site_packages + "/" + path, z.read(path))
-    os.replace(tmp, IMAGE)
-    return digest(IMAGE)

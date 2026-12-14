@@ -1,5 +1,6 @@
 """Model qualification, lifecycle and single-attempt execution."""
 
+import hashlib
 import json
 import re
 import tarfile
@@ -115,34 +116,44 @@ def archive_helpers_stale(archive: Path, archive_sha: str, expected: dict[str, s
             recorded = None
         if isinstance(recorded, dict) and recorded.get("archive_sha256") == archive_sha:
             return recorded.get("helpers") != expected
-    if not tarfile.is_tarfile(archive):
-        return False
     try:
-        with tarfile.open(archive, "r") as tar:
-            observed = {}
-            for name in expected:
-                member = tar.extractfile("opt/" + name)
+        with tarfile.open(archive, "r:") as tar:
+            for name, expected_sha in expected.items():
+                info = tar.getmember("opt/" + name)
+                if not info.isfile():
+                    return True
+                member = tar.extractfile(info)
                 if member is None:
                     return True
-                observed[name] = sha(member.read())
-    except (OSError, KeyError, tarfile.TarError):
-        return True
-    if observed != expected:
+                checksum = hashlib.sha256()
+                with member:
+                    while chunk := member.read(65536):
+                        checksum.update(chunk)
+                if checksum.hexdigest() != expected_sha:
+                    return True
+            # tarfile tolerates a missing end marker after the last good entry.
+            # A partial build can still contain both helpers near the start.
+            tar.fileobj.seek(tar.offset)
+            if tar.fileobj.read(1024) != bytes(1024):
+                return True
+    except (OSError, EOFError, KeyError, tarfile.TarError):
         return True
     store(marker, dict(archive_sha256=archive_sha, helpers=expected))
     return False
 
 
 def ensure_archive(archive: Path, *, allow_rebuild: bool) -> str:
-    expected = helper_digests()
-    if not archive.exists():
-        archive_sha = build(archive)
-        store(archive.with_suffix(".helpers.json"), dict(archive_sha256=archive_sha, helpers=expected))
-        return archive_sha
-    archive_sha = digest(archive)
-    if allow_rebuild and archive_helpers_stale(archive, archive_sha, expected):
-        archive_sha = build(archive)
-        store(archive.with_suffix(".helpers.json"), dict(archive_sha256=archive_sha, helpers=expected))
+    if archive.exists():
+        archive_sha = digest(archive)
+        if not allow_rebuild:
+            return archive_sha
+        expected = helper_digests()
+        if not archive_helpers_stale(archive, archive_sha, expected):
+            return archive_sha
+    else:
+        expected = helper_digests()
+    archive_sha = build(archive)
+    store(archive.with_suffix(".helpers.json"), dict(archive_sha256=archive_sha, helpers=expected))
     return archive_sha
 
 
