@@ -135,7 +135,7 @@ async function refresh(force=false){
   }else if(force||view!=='runs')render()
   else side()
  }catch(e){toast('Runtime unavailable · '+e.message)}
- finally{loading=false}
+ finally{loading=false;schedulePoll()}
 }
 const dialog=$('dialog'),form=$('form'),field=k=>form.elements.namedItem(k)
 function compose(mode){
@@ -182,4 +182,13 @@ document.onclick=async e=>{
 }
 $('#search').oninput=historyList
 document.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state&&!dialog.open){e.preventDefault();compose('new')}}
-refresh(true);setInterval(refresh,4000)
+let pollTimer
+function schedulePoll(){
+ clearTimeout(pollTimer)
+ if(!document.hidden)pollTimer=setTimeout(()=>{if(!document.hidden)refresh()},state?.active?3000:15000)
+}
+document.addEventListener('visibilitychange',()=>{
+ clearTimeout(pollTimer)
+ if(!document.hidden)refresh(!state)
+})
+if(!document.hidden)refresh(true)

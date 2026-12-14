@@ -100,6 +100,11 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
         parser.add_argument(
             "--pins", type=Path, help="JSON file of required production hashes or runtime values"
         )
+        parser.add_argument(
+            "--sandbox-file-ops",
+            action="store_true",
+            help="also run edits and new file writes in Podman (automatic with --pins)",
+        )
         parser.add_argument("--repo", type=Path, required=True)
         parser.add_argument("--commit", required=True, help="full 40-hex SHA of HEAD")
         parser.add_argument("--task", required=True)

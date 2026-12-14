@@ -78,7 +78,10 @@ Production `run` works from a trusted writable directory outside the target chec
 |---|---|
 | `--routes PATH` | Select a trusted local executable outside the target checkout. Defaults to `./routes`. |
 | `--gpus 0` or `--gpus 0,1` | Set CUDA visibility for the driver. Multiple selected devices get an equal layer split. Omit to inherit visibility and use driver defaults. |
+| `--sandbox-file-ops` | Run edits and writes in Podman. Unpinned runs apply validated edits in memory by default. Pinned runs and benchmarks keep sandboxed writes. Shell commands and verification always use fresh containers. |
 | `--pins PATH` | Require an exact match for each supplied field in a nonempty JSON object. Omit to record observed values without enforcing benchmark pins. |
+
+The private state directory caches up to 32 model hashes by resolved path and file metadata and 16 local image IDs by archive digest. Supply a model SHA-256 pin to force a full read and comparison on every run. Strict benchmarks always rehash the model.
 
 Pin files accept lowercase SHA-256 hex strings for `rootfs_sha256`, `model_sha256`, `template_sha256`, `schema_sha256` and `driver_sha256`, a `build` string and a positive integer `empty_tokens`. For example, `{"build":"b13237-e985837fb","empty_tokens":734}` pins only the build and prompt overhead. Check the attempt manifest for observed values. Benchmark commands retain their own fixed pins and dual-GPU checks.
 

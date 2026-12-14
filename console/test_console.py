@@ -24,6 +24,40 @@ class ConsoleTests(unittest.TestCase):
         cfg.start()
         self.addCleanup(cfg.stop)
 
+    def test_gpu_ttl(self):
+        with patch.object(server, "GPU_CACHE", None), patch.object(
+            server.time, "monotonic", return_value=0
+        ) as clock, patch.object(server.subprocess, "check_output", return_value="0, GPU") as query:
+            self.assertEqual(server.gpu(), [["0", "GPU"]])
+            clock.return_value = 2.9
+            server.gpu()
+            query.assert_called_once()
+            clock.return_value = 3
+            server.gpu()
+            self.assertEqual(query.call_count, 2)
+
+    @patch.object(server, "gpu", return_value=[])
+    def test_summary_cache(self, gpu):
+        path = self.path / "run-1.json"
+        result = self.path / "result.json"
+        item = dict(id="1", started=1, repo="demo", path=str(self.path), task="First")
+        server.save(path, item)
+        server.save(result, dict(status="verified"))
+        with patch.object(server, "read", wraps=server.read) as reader:
+            self.assertEqual(server.summary()["runs"][0]["status"], "verified")
+            reader.reset_mock()
+            server.summary()
+            self.assertFalse(any(c.args[0] in (path, result) for c in reader.call_args_list))
+            server.save(result, dict(status="failed"))
+            self.assertEqual(server.summary()["runs"][0]["status"], "failed")
+            result.unlink()
+            self.assertEqual(server.summary()["runs"][0]["status"], "unknown")
+            server.save(path, dict(item, task="Second", status="verified"))
+            self.assertEqual(server.summary()["runs"][0]["title"], "Second")
+            path.unlink()
+            self.assertEqual(server.summary()["runs"], [])
+            self.assertNotIn(path, server.SUMMARY_CACHE)
+
     def test_mcp_draft_never_executes(self):
         msg = dict(method='tools/call',params=dict(name='monolith_draft',arguments=dict(task="Check formatting")))
         with patch.object(server.subprocess, "Popen") as dispatch:

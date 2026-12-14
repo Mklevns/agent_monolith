@@ -41,6 +41,93 @@ class Portable(unittest.TestCase):
         self.routes.write_text("#!/usr/bin/python3 -I\nimport time, sys, json, os\n" + code)
         self.routes.chmod(0o700)
 
+    def test_in_memory_edits(self):
+        from test_phase2 import FixtureRunner
+
+        runner = FixtureRunner()
+        session = tools.Session(
+            runner,
+            {"a": [True, "aab"], "ro": [False, "r"]},
+            {"a", "b", "ro", "a/x"},
+            editable={"a", "b", "a/x"},
+            sandbox_file_ops=False,
+        )
+
+        def dispatch(tool, **args):
+            return json.loads(session.dispatch(choice(len(session.seen), tool, **args)))
+
+        for old, error in [("a", "ambiguous_match"), ("z", "no_match")]:
+            self.assertEqual(dispatch("edit_file", path="a", old=old, new="c")["error_code"], error)
+        for path, error in [
+            ("ro", "protected_path"),
+            ("a", "already_exists"),
+            ("x", "denied"),
+            ("a/x", "invalid_tree"),
+        ]:
+            self.assertEqual(dispatch("write_file", path=path, content="c")["error_code"], error)
+        self.assertTrue(dispatch("edit_file", path="a", old="b", new="c")["workspace_changed"])
+        self.assertTrue(dispatch("write_file", path="b", content="new")["workspace_changed"])
+        self.assertEqual(session.tree["a"], [True, "aac"])
+        self.assertEqual(session.tree["b"], [False, "new"])
+        session.deadline = 0
+        self.assertEqual(
+            dispatch("edit_file", path="a", old="c", new="d")["error_code"], "budget_exhausted"
+        )
+        self.assertEqual(runner.starts, 0)
+        session.deadline = None
+        dispatch("bash", command="true")
+        self.assertEqual(runner.starts, 1)
+
+    def test_production_edit_policy(self):
+        self.assertFalse(runtime.production_options(self.args)["sandbox_file_ops"])
+        self.args.sandbox_file_ops = True
+        self.assertTrue(runtime.production_options(self.args)["sandbox_file_ops"])
+        self.args.sandbox_file_ops = False
+        self.args.pins = self.root / "pins.json"
+        self.args.pins.write_text('{"build":"example"}')
+        self.assertTrue(runtime.production_options(self.args)["sandbox_file_ops"])
+
+    def test_model_cache(self):
+        cache = self.root / "model_hashes.json"
+        cache.write_text("{")
+
+        def lookup():
+            return runtime.cached_model_digest(
+                self.root, self.model, runtime.file_identity(self.model), force_hash=False
+            )
+
+        with patch.object(runtime, "digest", wraps=runtime.digest) as hashed:
+            self.assertEqual(lookup(), lookup())
+            hashed.assert_called_once_with(self.model)
+            self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+            self.model.write_bytes(b"updated")
+            lookup()
+            self.assertEqual(hashed.call_count, 2)
+            with patch.object(
+                runtime, "file_identity", side_effect=[runtime.file_identity(self.model), []]
+            ):
+                with self.assertRaisesRegex(RuntimeError, "model changed"):
+                    lookup()
+            for i in reversed(range(33)):
+                self.model = self.root / str(i)
+                self.model.touch()
+                lookup()
+            entries = json.loads(cache.read_text())
+            self.assertEqual(len(entries), 32)
+            self.assertNotIn(str(self.root / "32"), entries)
+
+    def test_model_cache_bypass(self):
+        self.routes.touch()
+        (self.root / "routes").touch()
+        options = runtime.production_options(self.args)
+        with chdir(self.root), patch.object(runtime, "digest", wraps=runtime.digest) as hashed:
+            profile = runtime.preflight(self.runner, self.model, production=options)
+            options["pins"] = {"model_sha256": profile["model_sha256"]}
+            runtime.preflight(self.runner, self.model, production=options)
+            with self.assertRaisesRegex(RuntimeError, "rootfs_sha256"):
+                runtime.preflight(self.runner, self.model)
+            self.assertEqual(hashed.call_args_list.count(call(self.model)), 3)
+
     def test_production(self):
         self.script("""
 for line in sys.stdin:

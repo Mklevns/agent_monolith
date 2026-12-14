@@ -1,5 +1,6 @@
 """Private, append-only attempt log. Recovery never dispatches a tool."""
 
+import json
 import os
 import re
 import time
@@ -35,8 +36,9 @@ def publish(path: Path, data: bytes) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def store(path: Path, obj: object) -> None:
-    publish(path, encoded(obj) + b"\n")
+def store(path: Path, obj: object, *, preserve_order: bool = False) -> None:
+    data = json.dumps(obj, allow_nan=False).encode() if preserve_order else encoded(obj)
+    publish(path, data + b"\n")
 
 
 class Journal:

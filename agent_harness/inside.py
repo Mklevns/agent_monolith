@@ -93,16 +93,35 @@ def collect(allowed):
     return tree
 
 
+REQUIRED = set(
+    "nonroot caps no_privs seccomp label private_net mounts root_ro cpu memory swap pids workspace temp canary".split()
+)
+
+
+def seed():
+    for name,(executable,content) in json.load(sys.stdin).items():
+        path=Path(name)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with path.open("xb") as f:
+            f.write(content.encode())
+        path.chmod(0o755 if executable else 0o644)
+
+
+def inspect_seed():
+    checks = inspect()
+    if (checks.get("mount_issues") == [] and set(checks) == REQUIRED | {"mount_issues"}
+            and all(checks[key] is True for key in REQUIRED)):
+        seed()
+    return checks
+
+
 if __name__=="__main__":
     if sys.argv[1]=="inspect":
         print(json.dumps(inspect()))
+    elif sys.argv[1]=="inspect_seed":
+        print(json.dumps(inspect_seed()))
     elif sys.argv[1]=="seed":
-        for name,(executable,content) in json.load(sys.stdin).items():
-            path=Path(name)
-            path.parent.mkdir(parents=True,exist_ok=True)
-            with path.open("xb") as f:
-                f.write(content.encode())
-            path.chmod(0o755 if executable else 0o644)
+        seed()
     elif sys.argv[1]=="collect":
         allowed=set(json.load(sys.stdin))
         try:

@@ -14,7 +14,8 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .common import Record, Tree, ensure
+from .cache import load_cache, remember
+from .common import Record, Tree, digest, ensure
 from .journal import publish, sync_dir
 from .output import Capture, Logs
 from .schema import decode
@@ -128,7 +129,7 @@ def bounded_streams(capture: Capture) -> tuple[bytes, bytes, int]:
         else:
             # Very small quotas may only have space for the final diagnostic.
             suffix = bytes(tail[-keep:])
-            out.append(bytes(stream[:keep - len(suffix)]) + suffix)
+            out.append(bytes(stream[: keep - len(suffix)]) + suffix)
     omitted = sum(capture.totals) - len(out[0]) - len(out[1])
     return out[0], out[1], omitted
 
@@ -247,7 +248,8 @@ class Runner:
             sink,
         )
 
-    def prepare(self, archive: Path) -> str:
+    def prepare(self, archive: Path, *, archive_sha: str | None = None) -> str:
+        self.image = None
         info = json.loads(checked(self.pod("info", "--format=json")))
         host = info["host"]
         security = host["security"]
@@ -260,11 +262,24 @@ class Runner:
             or Path("/sys/fs/selinux/enforce").read_text().strip() != "1"
         ):
             raise RuntimeError("rootless, SELinux enforcement, seccomp and cgroup v2 required")
+        if archive_sha is None:
+            archive_sha = digest(archive)
+        ensure(re.fullmatch("[0-9a-f]{64}", archive_sha), "invalid archive hash")
+        path = self.state / "images.json"
+        cache = load_cache(path)
+        cached = cache.get(archive_sha)
+        if isinstance(cached, str) and re.fullmatch("[0-9a-f]{64}", cached):
+            result = self.pod("image", "exists", cached, timeout=5)
+            if result["code"] == 0 and not result["timeout"]:
+                remember(path, cache, archive_sha, cached, 16)
+                self.image = cached
+                return cached
         image = checked(self.pod("import", str(archive.resolve()), timeout=180)).removeprefix(
             "sha256:"
         )
         if not re.fullmatch("[0-9a-f]{64}", image):
             raise RuntimeError("missing imported image ID")
+        remember(path, cache, archive_sha, image, 16)
         self.image = image
         return image
 
@@ -272,22 +287,17 @@ class Runner:
         if not re.fullmatch("ah-m1-[0-9a-f]{32}", name):
             raise RuntimeError("invalid recovery record")
         start = time.monotonic()
-        status = self.pod("container", "exists", name, timeout=2)
-        if status["timeout"] or status["code"] not in (0, 1):
-            raise RuntimeError("unable to verify container state")
-        if status["code"] == 0:
-            labels = decode(
-                checked(
-                    self.pod(
-                        "container",
-                        "inspect",
-                        "--format",
-                        "{{json .Config.Labels}}",
-                        name,
-                        timeout=2,
-                    )
-                )
-            )
+        status = self.pod(
+            "container", "inspect", "--format", "{{json .Config.Labels}}", name, timeout=2
+        )
+        missing = (
+            status["code"] in (1, 125)
+            and not status["timeout"]
+            and not status["omitted"]
+            and status["stderr"].strip() == f'Error: no such container "{name}"'
+        )
+        if not missing:
+            labels = decode(checked(status))
             # Only a durable marker can identify a legacy, unscoped container.
             marker = self.journal.exists() and self.journal.read_text().strip() == name
             if labels.get("io.agent-harness.phase1") != "managed" or not (
@@ -344,18 +354,42 @@ class Runner:
         return [args[0], "--label", OWNER + "=" + self.owner, *args[1:]]
 
     @contextmanager
-    def container(self, timeout: int, canary: str, memory_mb: int = 1024) -> Iterator[str]:
-        if self.journal.exists():
+    def container(
+        self,
+        timeout: int,
+        canary: str,
+        memory_mb: int = 1024,
+        *,
+        marker: bool = True,
+        seed_tree: Tree | None = None,
+    ) -> Iterator[str]:
+        """marker=False is for the code-mode script container, which lives while tool
+        containers start and stop inside it. It carries the owner label, so reap()
+        removes it after a crash without the single durable marker."""
+        if marker and self.journal.exists():
             self.reap()
         name = "ah-m1-" + uuid.uuid4().hex
         args = self.launch_args(name, timeout + 60, memory_mb)
-        publish(self.journal, name.encode())
+        if marker:
+            publish(self.journal, name.encode())
         metric: Record = {"name": name}
         self.metrics.append(metric)
         try:
             start = time.monotonic()
             checked(self.pod(*args))
-            checks = json.loads(checked(self.pod("exec", name, *HELPER, "inspect", str(canary))))
+            if seed_tree is None:
+                response = self.pod("exec", name, *HELPER, "inspect", str(canary))
+            else:
+                response = self.pod(
+                    "exec",
+                    "-i",
+                    name,
+                    *HELPER,
+                    "inspect_seed",
+                    str(canary),
+                    data=json.dumps(seed_tree).encode(),
+                )
+            checks = json.loads(checked(response))
             issues = checks.pop("mount_issues", None)
             metric.update(checks=checks, startup_s=time.monotonic() - start, mount_issues=issues)
             if issues:
@@ -366,6 +400,20 @@ class Runner:
             yield name
         finally:
             metric["teardown_s"] = self.remove(name)
+
+    def script_argv(self, name: str) -> list[str]:
+        return [
+            "/usr/bin/podman",
+            "--default-mounts-file",
+            str(self.mounts_file),
+            "exec",
+            "-i",
+            name,
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            "-c",
+        ]
 
     def run(
         self,
@@ -380,8 +428,7 @@ class Runner:
         validate(tree, allowed)
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
             raise ValueError("argv required")
-        with self.container(timeout, canary) as name:
-            checked(self.pod("exec", "-i", name, *HELPER, "seed", data=json.dumps(tree).encode()))
+        with self.container(timeout, canary, seed_tree=tree) as name:
             capture = Capture(Logs(per_call=LOG_LIMIT), expect_start=True)
             outer = self.pod(
                 "exec",
