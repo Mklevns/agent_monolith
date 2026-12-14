@@ -14,7 +14,7 @@ from ..common import encoded as canonical
 from ..common import sha as digest
 
 SCHEDULE = Path("Phase6-Trial-Schedule.json")
-PIN = "ecf84a5d4c4086098c3809b4d245994923d284ab105a432802ee205da73b0b26"
+PIN = "301e8c354dfff423b7246504d59b1c513a7250ecaa12a4a0d0b9ed693ad6662b"
 ARMS: dict[str, Record] = {"5A": {"feature": None}, "5B": {"feature": "verify_on_stop"}}
 HOST_KEYS = ("rootfs_sha256", "driver_sha256", "grader")
 

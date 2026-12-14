@@ -67,7 +67,7 @@ class HostPins(unittest.TestCase):
             return json.loads((Path(td) / "host_pins.json").read_text())["host_pins"]
 
     def test_requalify_reports_and_checks(self):
-        spec = run6.pre.design()
+        spec = run6.pre.with_host_pins(run6.pre.design(), None)
         self.assertEqual(self.requalify(spec), HOST)
         self.assertEqual(self.requalify(run6.pre.with_host_pins(spec, HOST)), HOST)
         with self.assertRaises(RuntimeError):
@@ -75,4 +75,4 @@ class HostPins(unittest.TestCase):
 
     def test_freeze_refuses_pending(self):
         with tempfile.TemporaryDirectory() as td, self.assertRaises(ValueError):
-            run6.freeze(Path(td) / "c", run6.pre.design(), None)
+            run6.freeze(Path(td) / "c", run6.pre.with_host_pins(run6.pre.design(), None), None)

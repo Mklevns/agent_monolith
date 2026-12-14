@@ -104,11 +104,20 @@ class Preflight(unittest.TestCase):
 HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
 
 
+RECORDED = dict(
+    driver_sha256="415f745567d7e8084f84a06142b4410bcc31264890664ba941b7b4ad2ae47f46",
+    grader="df945ad1dbc0e09bb0faa65d1d5d4841024cd1ac5dd79ed54d6338dbdbf3b3df",
+    rootfs_sha256="887cf98c0c072db79729c84b2b47de7f5c48839a17505485ee9d781c05bf1b66",
+)
+
+
 class HostPins(unittest.TestCase):
-    def test_committed_schedule_is_pending_and_keeps_history(self):
+    def test_committed_schedule_is_pinned_and_keeps_history(self):
         spec = p.design()
-        self.assertEqual(spec["host_pins"], "pending")
-        self.assertTrue(all(spec["reference_settings"][k] is None for k in p.HOST_KEYS))
+        self.assertEqual(spec["host_pins"], "pinned")
+        p.require_pinned(spec)
+        for key, value in RECORDED.items():
+            self.assertEqual(spec["reference_settings"][key], value, key)
         self.assertEqual(
             spec["superseded_host_values"],
             dict(
@@ -117,11 +126,14 @@ class HostPins(unittest.TestCase):
                 grader="5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
             ),
         )
+        pending = p.with_host_pins(spec, None)
+        p.validate(pending)
+        self.assertTrue(all(pending["reference_settings"][k] is None for k in p.HOST_KEYS))
         with self.assertRaises(ValueError):
-            p.require_pinned(spec)
+            p.require_pinned(pending)
 
     def test_pinning_changes_only_host_keys(self):
-        spec = p.design()
+        spec = p.with_host_pins(p.design(), None)
         pinned = p.with_host_pins(spec, HOST)
         p.validate(pinned)
         p.require_pinned(pinned)
@@ -131,7 +143,7 @@ class HostPins(unittest.TestCase):
         self.assertEqual(pinned["trials"], spec["trials"])
 
     def test_bad_pins(self):
-        spec = p.design()
+        spec = p.with_host_pins(p.design(), None)
         for pins in (dict(HOST, grader="x"), {"grader": "c" * 64}):
             with self.assertRaises(ValueError):
                 p.with_host_pins(spec, pins)
