@@ -102,8 +102,8 @@ class Gates(unittest.TestCase):
 
     def test_scope_and_pending(self):
         self.runner.benchmark_scope = True
-        stray = "ln -s missing dangling; exit 125"  # a link cannot be saved
-        commands = [json.loads(choice(i, "bash", command=stray)) for i in (2, 3, 4)]
+        strays = [f"ln -s missing dangling{n}; exit 125" for n in ("", "2", "3")]
+        commands = [json.loads(choice(i + 2, "bash", command=s)) for i, s in enumerate(strays)]
         r = self.play("verify_on_stop", [edit(1), *commands])
         self.assertEqual(r["status"], "verified", r)
         self.assertEqual(r["changed_paths"], [NAME])

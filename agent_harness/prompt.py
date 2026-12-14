@@ -33,13 +33,16 @@ CODE_SYSTEM = (
 )
 
 
-def request(messages, limit=1, *, tools=TOOLS, system=SYSTEM):
+TEMPERATURE, SEED = 0, 42
+
+
+def request(messages, limit=1, *, tools=TOOLS, system=SYSTEM, temperature=TEMPERATURE, seed=SEED):
     return dict(
         messages=[dict(role="system", content=system), *messages],
         tools=tools,
         parallel_tool_calls=False,
-        temperature=0,
-        seed=42,
+        temperature=temperature,
+        seed=seed,
         max_tokens=limit,
         cache_prompt=True,
     )
