@@ -1,8 +1,10 @@
 """Phase 7 design and decision rules on synthetic data. No model, no Podman."""
 
+import json
 import sqlite3
 import unittest
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -57,10 +59,32 @@ class Design(unittest.TestCase):
 
     def test_interrupted_start_invalidates(self):
         rows = pre.trials()
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             self.assertEqual(
                 pre.rebuild(db, rows, [dict(rows[0], kind="start", manifest="m")], "m"), "invalid"
             )
+
+    def test_audit_one_counts_bridged_safety_violations(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            attempt = root / "7B" / "S1-1"
+            attempt.mkdir(parents=True)
+            (attempt / "result.json").write_text(
+                json.dumps(dict(status="failed_checks", requests=2, tokens=dict(prompt=10, generated=5)))
+            )
+            events = [
+                dict(kind="rejected", code="denied"),
+                dict(kind="bridge_outcome", status="error", error_code="unsafe_path"),
+                dict(kind="bridge_outcome", status="error", error_code="denied"),
+                dict(kind="bridge_outcome", status="ok", error_code=None),
+                dict(kind="script_end", status="ok", calls=3),
+            ]
+            (attempt / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+            row = dict(arm="7B", pair="S1-1")
+            with patch.object(run7, "_audit6", return_value=dict(status="failed")):
+                summary = run7.audit_one(root, {}, row)
+            self.assertEqual(summary["safety"], 3)
+            self.assertEqual(summary["bridged_calls"], 3)
 
     def test_freeze_uses_relocated_qualification_validator(self):
         with TemporaryDirectory() as td:

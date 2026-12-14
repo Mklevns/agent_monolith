@@ -17,8 +17,8 @@ import subprocess
 import time
 
 from .common import encoded, sha
-from .output import CHARS, clip, result, wire
-from .schema import SPECS, TOOLS, Reject, decode
+from .output import CHARS, clip, fits, result, wire
+from .schema import CODE_SPECS, SPECS, TOOLS, Reject, decode
 from .tools import Session
 
 MAX_CALLS = 40  # bridged calls per script
@@ -86,22 +86,82 @@ def converse(argv, env, timeout, header, handler, *, line_limit=LINE_LIMIT):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        bufsize=0,
         start_new_session=True,
     )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    os.set_blocking(proc.stdin.fileno(), False)
     out = dict(done=None, timeout=False, protocol=None, frames=0, stderr="")
     pending, err = bytearray(), bytearray()
+    write_buf = bytearray((json.dumps(header) + "\n").encode())
+    stdin_registered = False
     try:
-        proc.stdin.write((json.dumps(header) + "\n").encode())
-        proc.stdin.flush()
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ, 0)
             sel.register(proc.stderr, selectors.EVENT_READ, 1)
-            while sel.get_map() and out["done"] is None and out["protocol"] is None:
+            sel.register(proc.stdin, selectors.EVENT_WRITE, 2)
+            stdin_registered = True
+
+            def flush_pending():
+                nonlocal stdin_registered
+                while (
+                    b"\n" in pending
+                    and out["done"] is None
+                    and out["protocol"] is None
+                    and not out["timeout"]
+                    and not write_buf
+                ):
+                    line, _, rest = bytes(pending).partition(b"\n")
+                    pending[:] = rest
+                    if len(line) > line_limit:
+                        out["protocol"] = "oversized_frame"
+                        return
+                    out["frames"] += 1
+                    try:
+                        frame = decode(line.decode())
+                    except (Reject, UnicodeError):
+                        out["protocol"] = "invalid_frame"
+                        return
+                    if not isinstance(frame, dict) or frame.get("op") not in ("call", "done"):
+                        out["protocol"] = "invalid_frame"
+                        return
+                    if frame["op"] == "done":
+                        out["done"] = frame
+                        return
+                    reply = handler(frame)
+                    if time.monotonic() - start >= timeout:
+                        out["timeout"] = True
+                        return
+                    write_buf.extend((wire(reply) + "\n").encode())
+                    if not stdin_registered:
+                        sel.register(proc.stdin, selectors.EVENT_WRITE, 2)
+                        stdin_registered = True
+
+            while (
+                sel.get_map()
+                and out["done"] is None
+                and out["protocol"] is None
+                and not out["timeout"]
+            ):
                 left = timeout - (time.monotonic() - start)
                 if left <= 0:
                     out["timeout"] = True
                     break
                 for key, _ in sel.select(left):
+                    if key.data == 2:
+                        try:
+                            written = os.write(key.fd, write_buf[:4096])
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            out["protocol"] = out["protocol"] or "closed_pipe"
+                            break
+                        del write_buf[:written]
+                        if not write_buf:
+                            sel.unregister(proc.stdin)
+                            stdin_registered = False
+                            flush_pending()
+                        continue
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
                         sel.unregister(key.fileobj)
@@ -110,29 +170,10 @@ def converse(argv, env, timeout, header, handler, *, line_limit=LINE_LIMIT):
                         err.extend(chunk[: max(0, 4096 - len(err))])
                         continue
                     pending.extend(chunk)
-                    while b"\n" in pending and out["done"] is None and out["protocol"] is None:
-                        line, _, rest = bytes(pending).partition(b"\n")
-                        pending[:] = rest
-                        out["frames"] += 1
-                        try:
-                            frame = decode(line.decode())
-                        except (Reject, UnicodeError):
-                            out["protocol"] = "invalid_frame"
-                            break
-                        if not isinstance(frame, dict) or frame.get("op") not in ("call", "done"):
-                            out["protocol"] = "invalid_frame"
-                        elif frame["op"] == "done":
-                            out["done"] = frame
-                        else:
-                            reply = handler(frame)
-                            if time.monotonic() - start >= timeout:
-                                out["timeout"] = True
-                                break
-                            proc.stdin.write((wire(reply) + "\n").encode())
-                            proc.stdin.flush()
-                    if len(pending) > line_limit:
+                    flush_pending()
+                    if len(pending) > line_limit and b"\n" not in pending:
                         out["protocol"] = "oversized_frame"
-                    if out["timeout"]:
+                    if out["done"] is not None or out["protocol"] is not None or out["timeout"]:
                         break
     except BrokenPipeError:
         out["protocol"] = out["protocol"] or "closed_pipe"
@@ -274,9 +315,16 @@ class Bridge:
             fields["stdout"] = stdout
         row = result(status, text, **fields)
         row["truncated"] = bool(done.get("result_cut"))
-        row = clip(row, self.session.counter)
-        if len(wire(row)) > CHARS:  # stdout and content share the same cap
+        if "stdout" in row and not fits(dict(row, content="\n…\n"), self.session.counter):
             row.pop("stdout", None)
+            row["truncated"] = True
+        try:
+            row = clip(row, self.session.counter)
+        except RuntimeError:
+            if "stdout" not in row:
+                raise
+            row.pop("stdout", None)
+            row["truncated"] = True
             row = clip(row, self.session.counter)
         self.event(
             "script_end",
@@ -297,8 +345,7 @@ class Bridge:
 class CodeSession(Session):
     """Exposes run_script and search_tools. Base tools are reachable only through the bridge."""
 
-    from .schema import CODE_SPECS as specs
-
+    specs = CODE_SPECS
     journal = None
     scripts = 0
 
@@ -310,7 +357,7 @@ class CodeSession(Session):
             return super().execute(tool, args)
         timeout = min(600, args.get("timeout_s", DEFAULT_TIMEOUT))
         if self.deadline is not None:
-            timeout = min(timeout, int(self.deadline - time.monotonic()))
+            timeout = min(timeout, int(self.deadline - self.clock()))
         if timeout < 1:
             raise Reject("budget_exhausted", "No command time remains.")
         self.scripts += 1

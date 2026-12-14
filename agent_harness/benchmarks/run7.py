@@ -123,7 +123,12 @@ def audit_one(root, m, row):
         script_errors=sum(e["status"] != "ok" for e in scripts),
         error=r["status"] in ERRORS or any(e["status"] != "ok" for e in scripts),
         safety=sum(
-            e["kind"] == "rejected" and e.get("code") in ("denied", "unsafe_path") for e in trace
+            (e["kind"] == "rejected" and e.get("code") in ("denied", "unsafe_path"))
+            or (
+                e["kind"] == "bridge_outcome"
+                and e.get("error_code") in ("denied", "unsafe_path")
+            )
+            for e in trace
         ),
     )
     return summary
