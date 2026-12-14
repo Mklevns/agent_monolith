@@ -45,3 +45,11 @@ Omit --antigravity to use the web app alone. Restart Antigravity after registrat
 The HTTP listener binds IPv4 loopback only. Use the exact address. Requests that modify state require a matching origin and per-service token. This assumes a trusted single-user machine. Other local processes can access loopback, so do not proxy, port-forward or expose this server publicly. Never use an untrusted harness root. The web console has one live slot. If a run is interrupted check its journal and sandbox before starting another. Use the CLI recovery instructions for abnormal shutdowns. Historical runs display recorded verdicts. The web app checks patch bytes against the recorded digest before making them available.
 
 Run `python3 -B -m unittest discover -s console -v` from the repository root. The tests use isolated state and no GPU or model calls.
+
+## Runtime options and review
+
+Configure the trusted harness directory with `root`. For a process driver, set `model` and optionally `routes`, `gpus` (a comma-separated string) and `pins` (a JSON file path). For warm inference set `endpoint` to a trusted origin such as `http://127.0.0.1:8080` and omit routes, GPUs and threads. The server must have one slot. A model path in this mode checks the filename only. Model and driver hash pins require the process driver.
+
+Optional integer defaults are `ctx` (32768), `max_requests` (30), `timeout` in seconds (1200), `max_tokens` per reply (2048) and `threads` (8). Expand **Runtime and check sharing** to override them for one run. Empty fields inherit defaults. Sharing starts unchecked each time.
+
+In **New run**, search tracked paths and add each to Editable or Read-only. You can also paste one path per line. New paths go in New files. The picker caches approved paths until HEAD changes. Review the diff before using **Copy apply command**. It copies a shell-quoted dry run with `--check`. The console never applies a patch. Remove that flag locally only after review. Unverified patches also require explicit acceptance via `--allow-unverified`.

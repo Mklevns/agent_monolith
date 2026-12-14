@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
 STATE = Path.home()/".local/state/agent-monolith"
@@ -61,9 +63,10 @@ def run_sort_key(path):
 
 
 def git(repo, *args):
-    return subprocess.check_output(["/usr/bin/git", "-C", repo, "-c", "core.fsmonitor=false",
+    output = subprocess.check_output(["/usr/bin/git", "-C", repo, "-c", "core.fsmonitor=false",
                                     "-c", "core.hooksPath=/dev/null", *args],
-                                   stderr=subprocess.DEVNULL, timeout=12).decode().strip()
+                                   stderr=subprocess.DEVNULL, timeout=12).decode()
+    return output if "-rz" in args else output.strip()
 
 
 def command():
@@ -119,7 +122,7 @@ def detail(item):
                 verification=r.get("verification"), teardown=r.get("teardown_complete"),
                 files=[n for n in config.get("editable",item.get("files",[])) if n not in item.get("create",[])],
                 create=item.get("create",[]),
-                readonly=sorted(set(config.get("allowed",[]))-set(config.get("editable",[]))),
+                readonly=sorted(set(config["allowed"])-set(config.get("editable",[]))) if "allowed" in config else item.get("readonly",[]),
                 patch="", digest=r.get("patch_sha256"), early=r.get("early_check",False))
     if data["digest"]:
         patch = path/"changes.patch"
@@ -129,6 +132,13 @@ def detail(item):
                 data["patch"]=raw.decode()
         if not data["patch"]:
             data.update(status="integrity_error",reason="Patch missing or hash mismatch")
+    data["runtime"] = item.get("runtime", {})
+    data["max_requests"] = config.get("max_requests", data["runtime"].get("max_requests",30))
+    data["ctx"] = config.get("context", data["runtime"].get("ctx",32768))
+    repo = cfg["repos"].get(item["repo"])
+    if data["patch"] and repo and data["status"] in ("verified","unverified"):
+        data["apply_command"] = shlex.join(["agent-harness","apply",str(path.resolve()),
+            "--repo",str(Path(repo).resolve()),"--check"])
     return data
 
 
@@ -197,13 +207,65 @@ def recent_rows(current):
         return rows
 
 
+FILE_LOCK = threading.Lock()
+FILE_CACHE = {}
+BUDGETS = {
+    "ctx": (4096, 131072, 32768),
+    "max_requests": (1, 200, 30),
+    "timeout": (30, 7200, 1200),
+    "max_tokens": (256, 8192, 2048),
+    "threads": (1, 128, 8),
+}
+
+
+def runtime_options(payload):
+    endpoint = cfg.get("endpoint")
+    if endpoint is not None:
+        match = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/?", endpoint)
+        if not match or not 1 <= int(match[1] or 80) <= 65535 or cfg.get("routes") or cfg.get("gpus"):
+            raise ValueError("Choose a loopback endpoint or a local driver")
+    values = {}
+    for key, (low, high, default) in BUDGETS.items():
+        value = payload.get(key, cfg.get(key, default))
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{key} must be an integer from {low} to {high}")
+        values[key] = value
+    if values["ctx"] <= values["max_tokens"] + 2224:
+        raise ValueError("Increase context or reduce the generation limit")
+    if endpoint and values["threads"] != 8:
+        raise ValueError("Set threads on the inference server")
+    return dict(values, endpoint=endpoint, gpus=cfg.get("gpus"), routes=cfg.get("routes"))
+
+
+def tracked_files(name):
+    repo = cfg["repos"][name]
+    head = git(repo, "rev-parse", "--verify", "HEAD")
+    if not re.fullmatch("[0-9a-f]{40}", head):
+        raise ValueError("Invalid HEAD")
+    with FILE_LOCK:
+        cached = FILE_CACHE.get(repo)
+        if cached and cached[0] == head:
+            return cached[1]
+        paths = []
+        for path in git(repo, "ls-tree", "-rz", "--name-only", head).split("\0"):
+            try:
+                validate_files([path])
+            except ValueError:
+                continue
+            paths.append(path)
+        paths.sort()
+        FILE_CACHE[repo] = head, paths
+        return paths
+
+
 def summary():
     current = active
     entries = recent_rows(current)
     entries.extend(summary_row(item, current) for item in cfg["history"])
     draft=read(STATE/"draft.json")
-    return dict(runs=entries,repos=list(cfg["repos"]),active=current["id"] if current else None,
-                model=Path(cfg["model"]).name,gpus=gpu(),configured=configured(),
+    defaults = runtime_options({})
+    return dict(defaults=defaults, runtime=current.get("runtime",defaults) if current else defaults, runs=entries,repos=list(cfg["repos"]),active=current["id"] if current else None,
+                model=Path(cfg.get("model") or "Server selected").name,gpus=gpu(),configured=configured(),
                 bridge=read(STATE/"bridge.json"),draft=draft,csrf=TOKEN)
 
 
@@ -257,11 +319,15 @@ def start(payload):
     if (not task or not (files or other) or not (files or created)
             or len(set(paths))!=len(paths) or len(paths)>512):
         raise ValueError("Provide a task and unique file paths, including an existing tracked input and an editable or new file")
+    runtime = runtime_options(payload)
+    share = payload.get("share_check", False)
+    if type(share) is not bool or (share and not check):
+        raise ValueError("Sharing requires a verification command")
     key=str(time.time_ns())
     with LOCK:
         if active:
             raise ValueError("The single slot is occupied")
-        active=dict(id=key,proc=None)
+        active=dict(id=key,proc=None,runtime=runtime)
     launched=False
     try:
         commit=git(repo,"rev-parse","HEAD")
@@ -269,17 +335,23 @@ def start(payload):
             raise ValueError("Dirty repository. Use a clean checkout.")
         if any(not (repo/f).is_file() for f in files+other) or any((repo/f).exists() for f in created):
             raise ValueError("Check file paths against the selected checkout")
-        args=[sys.executable,"-B","-m","agent_harness","run","--json","--verbose","--model",cfg["model"],
+        args=[sys.executable,"-B","-m","agent_harness","run","--json","--verbose",
               "--repo",str(repo),"--commit",commit,"--task="+task]
-        for opt in ("routes","gpus","pins"):
+        for opt in ("routes","gpus","pins","model","endpoint"):
             if cfg.get(opt):
                 args.append(f"--{opt}={cfg[opt]}")
+        for key_name in BUDGETS:
+            if runtime["endpoint"] and key_name == "threads":
+                continue
+            args.append("--"+key_name.replace("_","-")+"="+str(runtime[key_name]))
+        if share:
+            args.append("--share-check")
         for flag,group in [("--file",files),("--read-only",other),("--create",created)]:
             args.extend(flag+"="+f for f in group)
         if check:
             args.append("--check="+check)
         item=dict(id=key,title=title_for(task),started=time.time(),task=task,repo=name,
-                  commit=commit,files=files,create=created,check=check,status="running",path=str(STATE/key))
+                  runtime=runtime,readonly=other,commit=commit,files=files,create=created,check=check,status="running",path=str(STATE/key))
         proc=subprocess.Popen(args,cwd=cfg["root"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               text=True,start_new_session=True,env=dict(os.environ,TMPDIR=str(STATE/"tmp")))
         with LOCK:
@@ -328,6 +400,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply((HERE/file).read_bytes(),kind=kind)
         if self.path=="/api/state":
             return self.reply(summary())
+        match = re.fullmatch(r"/api/repos/([^/]+)/files", self.path)
+        if match:
+            name = unquote(match[1])
+            if name not in cfg["repos"]:
+                return self.reply({},404)
+            try:
+                return self.reply({"files": tracked_files(name)})
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return self.reply({"error":"Could not read tracked files"},400)
         for item in history():
             if self.path=="/api/runs/"+item["id"]:
                 return self.reply(detail(item))
@@ -370,6 +451,7 @@ if __name__=="__main__":
     (STATE/"tmp").mkdir(mode=0o700,exist_ok=True)
     if args.configure:
         cfg=json.loads(args.configure.read_text())
+        runtime_options({})
         save(STATE/"config.json",cfg)
     if args.antigravity:
         MCP.parent.mkdir(mode=0o700,parents=True,exist_ok=True)

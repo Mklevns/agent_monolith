@@ -1,6 +1,6 @@
 # Agent Monolith
 
-`agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The source checkout stays untouched.
+`agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The run leaves the source checkout untouched. Applying a reviewed patch is a separate command.
 
 Normal runs start a local `routes` driver linked to llama.cpp server handlers. It communicates over stdin and stdout and uses one inference slot. Only the optional `live` diagnostic connects to an existing HTTP server at `127.0.0.1:8080`.
 
@@ -101,7 +101,7 @@ agent-harness run \
   --json
 ```
 
-Supply the full 40-character lowercase SHA of the current HEAD and at least one existing input. Repeat these options for each relative path. Include all source and test dependencies the check needs.
+Select at least one existing input. Use the default HEAD or supply its full 40-character lowercase SHA. Repeat these options for each relative path. Include all source and test dependencies the check needs.
 
 | Option | Access |
 |---|---|
@@ -138,7 +138,7 @@ Keep evidence private. It can contain source snapshots, patches, task descriptio
 
 ## Tools and isolation
 
-The agent has 30 model requests and a 1,200-second deadline. Tool results are bounded by 4,000 characters and 1,200 tokens. Each sandbox invocation gets a fresh workspace with no network or host checkout mount, a read-only root filesystem and limits on processes, CPU, memory and storage.
+By default the agent has 30 model requests and a 1,200-second deadline. Tool results are bounded by 4,000 characters and 1,200 tokens. Each sandbox invocation gets a fresh workspace with no network or host checkout mount, a read-only root filesystem and limits on processes, CPU, memory and storage.
 
 | Tool | Behavior |
 |---|---|
@@ -200,7 +200,7 @@ Evaluated offline on Fedora 45 using `Qwen3-Coder-30B-A3B` (`Q5_K_M`, 32,768-tok
 
 ### Selecting inputs and applying reviewed patches
 
-The default commit is HEAD. The manifest records its full SHA. Repeat `--dir src` or `--glob 'tests/*.py'` for editable tracked files and use `--read-only-dir` or `--read-only-glob` for protected inputs. Patterns use case-sensitive fnmatch, so * also matches slashes. Excluded paths are skipped. Empty selections, overlapping roles and more than 512 destinations fail.
+The default commit is HEAD. The manifest records its full SHA. Repeat `--dir src` or `--glob 'tests/*.py'` for editable tracked files and use `--read-only-dir` or `--read-only-glob` for protected inputs. Patterns use case-sensitive fnmatch, so `*` also matches slashes. Excluded paths are skipped. Empty selections, overlapping roles and more than 512 destinations fail.
 
 Use `recover --no-write` to audit an archive. Only apply trusted, reviewed evidence to a clean checkout at the original commit. The check leaves the checkout untouched. Applying changes the working tree without staging. Only an explicit `--allow-unverified` permits a completed unverified run.
 
