@@ -3,10 +3,18 @@
 from ..common import Record, ensure
 
 PIN = {
-    "rootfs_sha256": "bdf6c1b96b3eb9eaf14cb7519552091819afd8d64c1a9c31c3a1a288082a87c1",
+    "rootfs_sha256": "2c306abc3317f4b2b642881790b5f2cd227bbad8f0bbe447657c2baef011fff0",
     "model_sha256": "a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
     "template_sha256": "32bf2564d2245b98298677d3ac2332ab50bc3279740c13c3974689464b38aa3c",
     "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
+}
+
+# The helpers baked into the rootfs that PIN["rootfs_sha256"] names. A test compares
+# these with the source, so a helper change cannot ship without rebuilding the rootfs
+# on the reference workstation (python3 -m agent_harness phase2) and updating both.
+ROOTFS_HELPERS = {
+    "inside.py": "3c03349020421be74fedc27d129059ebda6738076968fc845f2e7ef39d8419d1",
+    "tool_helper.py": "d67c35a76289ab13901823aa51649b060427192d541b11edbf07ae8a0d0ec9a1",
 }
 
 

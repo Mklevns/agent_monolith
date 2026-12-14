@@ -13,6 +13,8 @@ from test_phase3 import BASE, CFG, DONE, NAME, call, edit
 
 from agent_harness import inside
 from agent_harness.benchmarks.phase2 import choice
+from agent_harness.benchmarks.pins import ROOTFS_HELPERS
+from agent_harness.runtime import helper_digests
 from agent_harness.tools import Session
 
 MIXED = "printf 'fn main() {}' > probe.rs; printf '\\377' > blob.bin; cat mine.rs"
@@ -255,6 +257,13 @@ class CarryHelper(unittest.TestCase):
                 sorted(str(p.relative_to(work)) for p in work.rglob("*")), ["ok", "ok/file"]
             )
             self.assertFalse(Path("/abs").exists())
+
+
+class RootfsPin(unittest.TestCase):
+    def test_pinned_rootfs_was_built_from_the_current_helpers(self):
+        # If this fails, rebuild the rootfs (python3 -m agent_harness phase2) and update
+        # PIN["rootfs_sha256"] and ROOTFS_HELPERS in agent_harness/benchmarks/pins.py.
+        self.assertEqual(helper_digests(), ROOTFS_HELPERS)
 
 
 class Attempt(unittest.TestCase):
