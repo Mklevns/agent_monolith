@@ -118,3 +118,31 @@ class DeniedAttempt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MismatchHints(unittest.TestCase):
+    def miss(self, text, old):
+        s = Session(FixtureRunner(), {"m.py": [False, text]}, {"m.py"})
+        row = dispatch(s, 1, "edit_file", path="m.py", old=old, new="x")
+        self.assertEqual(row["error_code"], "no_match")
+        return row["content"]
+
+    def test_doubled_backslashes_are_named(self):
+        text = 'PATTERN = re.compile(r"(\\w+)=\\S+")\n'
+        content = self.miss(text, 'r"(\\\\w+)=\\\\S+"')
+        self.assertIn("doubles backslashes", content)
+
+    def test_whitespace_difference_is_named(self):
+        text = "def f():\n\treturn 1  \n"
+        content = self.miss(text, "def f():\n    return 1\n")
+        self.assertIn("spaces, tabs or trailing blanks", content)
+
+    def test_crlf_only_difference_gets_no_whitespace_hint(self):
+        content = self.miss("a\r\nb\nc\r\n", "a\nb\nc")
+        self.assertIn("CRLF", content)
+        self.assertNotIn("spaces, tabs", content)
+
+    def test_unrelated_text_gets_no_reason(self):
+        content = self.miss("def f():\n    return 1\n", "def g():")
+        self.assertNotIn("backslashes", content)
+        self.assertNotIn("spaces, tabs", content)
