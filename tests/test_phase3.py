@@ -106,6 +106,16 @@ class Gates(unittest.TestCase):
         self.assertNotIn("check.py", BASE)
         self.assertEqual(journal.recover(self.out)["patch_sha256"], r["patch_sha256"])
 
+    def test_journal_keeps_call_text_host_only(self):
+        self.play([call(1, "read_file", path="secret.py"), call(2), edit(3), DONE])
+        blobs = self.out / "blobs"
+        rejected = next(e for e in self.events if e["kind"] == "rejected")
+        self.assertEqual(rejected["code"], "denied")
+        message = json.loads((blobs / rejected["message"]).read_text())
+        self.assertIn("secret.py", message["tool_calls"][0]["function"]["arguments"])
+        intent = next(e for e in self.events if e["kind"] == "intent")
+        self.assertIn("path", json.loads((blobs / intent["arguments"]).read_text()))
+
     def test_r1_exchange(self):
         name, src, fix = CASES["R1"][:3]
         r = self.play(

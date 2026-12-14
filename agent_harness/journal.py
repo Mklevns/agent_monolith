@@ -73,6 +73,15 @@ class Journal:
             raise ValueError("checkpoint integrity failure")
         return key
 
+    def blob(self, data: bytes) -> str:
+        """Keep host-only evidence (script text, call arguments) under its SHA-256; return the hash."""
+        key = sha(data)
+        path = self.root / "blobs" / key
+        if not path.exists():
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            publish(path, data)
+        return key
+
     def event(self, kind: str, **fields: object) -> None:
         row = dict(
             kind=kind,
@@ -97,7 +106,7 @@ class Journal:
             "intent",
             call_id=key,
             tool=tool,
-            arguments=sha(encoded(args)),
+            arguments=self.blob(encoded(args)),
             request=number,
             tree=self.checkpoint(self.tree),
         )

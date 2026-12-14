@@ -97,6 +97,14 @@ def measure_frame(model, generate=GENERATE):
     return max(128, max(lengths) + 32)
 
 
+def rejected_message(journal, response):
+    """Hash of the rejected assistant message, kept host-only in the journal's blobs."""
+    try:
+        return journal.blob(encoded(response["choices"][0]["message"]))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
 def classify(response, seen, allowed, notes=False, specs=SPECS):
     choices = response.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or type(choices[0]) is not dict:
@@ -288,6 +296,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
         )
         if on_event:
             on_event(f"[req {number}/{max_requests}] generating ({input_tokens:,} tok)")
+        response = None
         try:
             start = clock()
             try:
@@ -324,7 +333,12 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
                 CODE_SPECS if code else SPECS,
             )
         except Reject as exc:
-            journal.event("rejected", request=number, code=exc.code)
+            journal.event(
+                "rejected",
+                request=number,
+                code=exc.code,
+                message=rejected_message(journal, response),
+            )
             messages.append(breaker.rejected(exc))
             continue
         if answer is not None:

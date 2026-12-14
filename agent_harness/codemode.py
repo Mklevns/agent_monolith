@@ -223,6 +223,10 @@ class Bridge:
         if journal is not None:
             journal.event(kind, script=self.number, **fields)
 
+    def blob(self, data):
+        journal = getattr(self.session, "journal", None)
+        return journal.blob(data) if journal is not None else sha(data)
+
     def checkpoint(self):
         journal = getattr(self.session, "journal", None)
         return journal.checkpoint(self.session._tree) if journal is not None else None
@@ -265,7 +269,7 @@ class Bridge:
             "bridge_intent",
             call_id=key,
             tool=tool[:64],
-            arguments=sha(encoded(args)),
+            arguments=self.blob(encoded(args)),
             tree=self.checkpoint(),
         )
         started = time.monotonic()
@@ -362,7 +366,9 @@ class CodeSession(Session):
             raise Reject("budget_exhausted", "No command time remains.")
         self.scripts += 1
         bridge = Bridge(self, self.scripts)
-        bridge.event("script_begin", script_sha256=sha(args["script"].encode()), timeout_s=timeout)
+        bridge.event(
+            "script_begin", script_sha256=bridge.blob(args["script"].encode()), timeout_s=timeout
+        )
         header = dict(script=args["script"], result_limit=RESULT_LIMIT, stdout_tail=STDOUT_TAIL)
         with self.runner.container(timeout, "/host-secret", marker=False) as name:
             r = converse(
