@@ -11,13 +11,41 @@ CHARS, TOKENS = 4000, 1200
 CALL_BYTES, RUN_BYTES = 2 << 20, 16 << 20
 
 
-def wire(obj):
+def wire(obj, special=None):
+    """Serialize a value that will be placed in the prompt.
+
+    Tool output must not be able to forge chat markup such as an end-of-turn token.
+    Without a vocabulary every angle bracket is escaped. With the model's markup
+    tokens (gguf.special_tokens) only those strings are broken, so code keeps its
+    <, > and -> as written.
+    """
     # ASCII JSON preserves control bytes as escape sequences, including C1 and bidi.
-    return (
-        json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
+    text = json.dumps(
+        obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
     )
+    if special:
+        guarded = break_tokens(text, special)
+        if guarded is not None:
+            return guarded
+    return text.replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def break_tokens(text, special):
+    """Escape the first character of every markup token. None if that cannot be done safely."""
+    for _ in range(4):
+        hit = False
+        for token in special:
+            if token in text:
+                hit = True
+                text = text.replace(token, f"\\u{ord(token[0]):04x}" + token[1:])
+        if not hit:
+            return text
+        try:
+            json.loads(text)
+        except ValueError:
+            # A token overlapped JSON structure. Fall back to the blanket escape.
+            return None
+    return None
 
 
 def token_counter(driver):

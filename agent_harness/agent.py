@@ -391,7 +391,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
                 row,
                 session.counter,
             )
-            payload = wire(row)
+            payload = wire(row, session.special)
         journal.outcome(tree, row, tool_us=round((clock() - start) * 1e6))
         if on_event:
             on_event(
@@ -449,6 +449,8 @@ def attempt(
         session_factory = exp.NotesSession
     if config.get("feature") == "code_mode":
         session_factory = CodeSession
+    # With the loaded model's markup tokens, results escape only those strings.
+    special = getattr(model, "special_tokens", None)
     session = session_factory(
         runner,
         initial,
@@ -456,6 +458,7 @@ def attempt(
         deadline=deadline,
         clock=clock,
         counter=token_counter(model),
+        **(dict(special=special) if special else {}),
         editable=config["editable"],
         sandbox_file_ops=config.get("production", {}).get("sandbox_file_ops", True),
     )

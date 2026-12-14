@@ -219,6 +219,7 @@ class Session:
         logs: Logs | None = None,
         editable: Collection[str] | None = None,
         clock: Clock = time.monotonic,
+        special: Collection[str] | None = None,
     ) -> None:
         self.sandbox_file_ops = sandbox_file_ops
         self.runner = runner
@@ -232,6 +233,7 @@ class Session:
             path_ok(name)
         self._tree = copy.deepcopy(validate(tree, self.allowed))
         self.counter = counter
+        self.special = tuple(special) if special else None
         self.deadline = deadline
         self.clock = clock
         self.logs = logs if logs is not None else Logs()
@@ -281,7 +283,7 @@ class Session:
                         raise Reject("protected_path", "Discarded changes to read-only files.")
                     if not fits(row, self.counter):
                         raise RuntimeError("result exceeds bounds")
-                    encoded = wire(row)
+                    encoded = wire(row, self.special)
                     self._tree = candidate
                     return encoded
             except Reject as exc:
@@ -296,7 +298,7 @@ class Session:
                     "Workspace not accepted. Session stopped.",
                     error_code="runner_error",
                 )
-            return wire(clip(row, self.counter))
+            return wire(clip(row, self.counter), self.special)
 
     def command_timeout(self, args: Record) -> int:
         timeout = min(600, args.get("timeout_s", 60))

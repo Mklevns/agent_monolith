@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import struct
 import tarfile
 import time
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from .cache import load_cache, remember
 from .common import MODEL_FAILURE, Record, digest, encoded, ensure, sha
 from .doctor import gpu_memory
 from .driver import flags_for, launch
+from .gguf import special_tokens
 from .http_driver import HttpDriver, address
 from .image import build
 from .journal import recover, store, sync_dir
@@ -303,6 +305,14 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     )
 
 
+def markup_tokens(model):
+    """Markup tokens of the loaded GGUF, or None to keep the blanket escape."""
+    try:
+        return special_tokens(model)
+    except (OSError, ValueError, UnicodeError, struct.error):
+        return None
+
+
 @contextmanager
 def fresh_model(root, tag, model, deadline, profile):
     options = profile.get("production")
@@ -368,6 +378,7 @@ def fresh_model(root, tag, model, deadline, profile):
                 "wrong slot configuration",
             )
             ensure(Path(props["model_path"]).resolve() == model.resolve(), "wrong loaded model")
+            driver.special_tokens = markup_tokens(model)
             empty = driver("count", request([user("")], profile.get("generate", GENERATE)))[
                 "input_tokens"
             ]
