@@ -8,7 +8,7 @@ from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from agent_harness import agent, driver, interventions, output, runtime, snapshot, tools
 from agent_harness.benchmarks.phase2 import choice
@@ -205,16 +205,27 @@ for line in sys.stdin:
             runtime.ensure_archive(archive, allow_rebuild=True)
             self.assertEqual(builder.call_count, 1)
 
-    def test_driver_broken_pipe_and_terminate_timeout(self):
+    def test_driver_broken_pipe(self):
         self.script("sys.exit(0)")
-        with self.assertRaisesRegex(RuntimeError, "driver stopped"):
-            with driver.launch(
-                self.root, "broken", self.model, 1, False, routes=self.routes
-            ) as d:
-                time.sleep(0.1)
-                d("props", "x" * 200000)
-        proc = Mock()
-        proc.wait.side_effect = subprocess.TimeoutExpired(["routes"], 1)
-        driver.terminate(proc)
-        proc.terminate.assert_called_once()
-        proc.kill.assert_called_once()
+        with driver.launch(self.root, "broken", self.model, 1, False, routes=self.routes) as d:
+            self.assertEqual(d.proc.wait(timeout=5), 0)
+            with self.assertRaisesRegex(RuntimeError, r"^driver stopped, see broken\.log$"):
+                d("props", {})
+
+    def test_launch_preserves_exception_after_kill_timeout(self):
+        for failure in (agent.Deadline(), KeyboardInterrupt()):
+            proc = Mock()
+            proc.wait.side_effect = subprocess.TimeoutExpired(["routes"], 1)
+            with (
+                patch.object(driver.subprocess, "Popen", return_value=proc),
+                patch.object(driver, "Driver"),
+                self.assertRaises(type(failure)) as caught,
+            ):
+                with driver.launch(self.root, "slow", self.model, 1, False, routes=self.routes):
+                    raise failure
+            self.assertIs(caught.exception, failure)
+            proc.terminate.assert_called_once()
+            proc.kill.assert_called_once()
+            self.assertEqual(proc.wait.call_args_list, [call(timeout=0.2), call(timeout=5)])
+            proc.stdin.close.assert_called_once()
+            proc.stdout.close.assert_called_once()
