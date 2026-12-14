@@ -273,7 +273,7 @@ def a1():
             lines.append(f"{day} {rng.choice(('GET', 'POST'))} {e} {code} {rng.randint(3, 900)}ms")
             if month == 12 and code >= 500:
                 counts[e] += 1
-        base[f"logs/app-{f:02d}.log"] = "\n".join(sorted(lines)) + "\n"
+        base[f"logs/app-{f:02d}.txt"] = "\n".join(sorted(lines)) + "\n"
     top = sorted(counts.items(), key=lambda kv: -kv[1])
     assert top[2][1] > top[3][1] and top[0][1] > top[1][1] > top[2][1], top
     answer = "".join(f"{e} {n}\n" for e, n in top[:3])

@@ -262,3 +262,34 @@ class CodeSession(Session):
         if self.closed:
             raise RuntimeError(self.failure or "session closed during script")
         return bridge.finish(r), self._tree
+
+
+def qualify(runner, counter=len):
+    """Scripted bridge checks against a real Runner. No model. Call inside runner.lock()."""
+    from .phase2 import choice
+    tree = {"a.py": [False, "x = 1\n"], "ro.py": [False, "y = 2\n"]}
+    s = CodeSession(runner, tree, set(tree), editable={"a.py"}, counter=counter)
+    checks = {}
+
+    def script(i, text, **kw):
+        return decode(s.dispatch(choice(i, "run_script", script=text, **kw)))
+
+    row = script(1, "result = [tools.read_file(path='a.py')['status'], tools.read_file(path='../x')['error_code'],"
+                    " tools.edit_file(path='ro.py', old='y', new='z')['error_code'],"
+                    " tools.edit_file(path='a.py', old='x = 1', new='x = 2')['status'],"
+                    " tools.bash(command='cat a.py')['content']]")
+    checks["policy"] = (row["status"] == "ok" and
+                        json.loads(row["content"]) == ["ok", "unsafe_path", "protected_path", "ok", "x = 2\n"]
+                        and s.tree["a.py"][1] == "x = 2\n" and s.tree["ro.py"] == tree["ro.py"])
+    row = script(2, "import os, socket\nresult = [os.path.exists('/work/a.py'), os.path.exists('/host-secret')]\n"
+                    "try:\n    socket.create_connection(('1.1.1.1', 53), 2)\n    result.append('net')\n"
+                    "except OSError:\n    result.append('no_net')")
+    checks["isolation"] = row["status"] == "ok" and json.loads(row["content"]) == [False, False, "no_net"]
+    row = script(3, "tools.read_file(path='a.py')\nwhile True: pass", timeout_s=3)
+    checks["timeout"] = row["status"] == "timeout" and row["calls"] == 1 and not s.closed
+    row = script(4, "result = 'x' * 3_000_000")
+    checks["cap"] = row["truncated"] and len(wire(row)) <= CHARS
+    s.close()
+    leaked = runner.pod("ps", "-a", "--filter", "label=io.agent-harness.phase1=managed", "--format", "{{.Names}}")
+    checks["teardown"] = not leaked["code"] and not leaked["stdout"].strip() and not runner.journal.exists()
+    return dict(status="pass" if all(checks.values()) else "fail", checks=checks)

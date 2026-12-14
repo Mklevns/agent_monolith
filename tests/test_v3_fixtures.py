@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from agent_harness.benchmark import V3, V3_SEALED, case
+from agent_harness.benchmark import V3, V3_SEALED, case, plan
 
 import importlib.util
 spec = importlib.util.spec_from_file_location("v3gen", Path("benchmarks/v3/generate.py"))
@@ -27,6 +27,12 @@ class Fixtures(unittest.TestCase):
                 self.assertEqual(gen.run(fixed, c["public"])[0], 0)
                 self.assertTrue(set(c["base"]) - set(c["fix"]))
                 self.assertFalse(set(c["hidden"]) & set(c["base"]))
+
+    def test_snapshot_policy_and_plan(self):
+        # Every path must pass the harness path policy and commit deterministically.
+        first = plan(V3)
+        self.assertEqual(first, plan(V3))
+        self.assertEqual({k for k, v in first.items() if v["split"] == "sealed"}, set(V3_SEALED))
 
     def test_split(self):
         self.assertEqual(set(V3_SEALED), {"L2", "A2"})

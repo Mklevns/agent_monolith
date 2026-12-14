@@ -38,9 +38,9 @@ def development(key):
     return case(key)
 
 
-def plan():
+def plan(keys=ALL):
     result={}
-    for key in ALL:
+    for key in keys:
         c=case(key)
         base=tree(c["base"])
         with tempfile.TemporaryDirectory() as td:
@@ -50,7 +50,7 @@ def plan():
             rev=commit(root)
             ensure(snapshot(root,rev,set(base))==base,key)
         ensure(set(c["fix"])<=set(base) and not set(c["hidden"])&set(base),key)
-        result[key]=dict(split="dev" if key in DEV else "sealed",commit=rev,
+        result[key]=dict(split="dev" if key in DEV or (key in V3 and key not in V3_SEALED) else "sealed",commit=rev,
                          fixture_hash=sha(encoded(c)),inputs=manifest(base),editable=sorted(c["fix"]),
                          task_hash=sha(c["task"].encode()),grader_hash=sha(encoded([c["hidden"],c["command"],c["expected"],c.get("cli")])))
     return result
@@ -88,9 +88,9 @@ def grade(runner,base,expected,info,config,deadline,clock=time.monotonic):
     return dict(check(runner,c,clean,deadline,clock),patch_sha256=sha(data))
 
 
-def controls(runner,root):
+def controls(runner,root,keys=ALL,filename="controls.json"):
     results={}
-    for k in ALL:
+    for k in keys:
         print("Controls",k,flush=True)
         c=case(k)
         config=dict(fixture=k,fixture_hash=sha(encoded(c)))
@@ -107,7 +107,7 @@ def controls(runner,root):
         for name,t in [("reference",fixed),("noop",base),("disabled",bad)]:
             info=patch_info(root,base,t,set(base)|set(t),k+"-"+name+".patch")
             rows[name]=grade(runner,base,t,info,config,time.monotonic()+61)
-        store(root/"controls.json",results)
+        store(root/filename,results)
         broken=rows["broken"]
         last=broken["checks"][-1]
         failure=c["fail"]

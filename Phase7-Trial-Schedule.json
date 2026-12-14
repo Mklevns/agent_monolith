@@ -1,0 +1,700 @@
+{
+ "arms": {
+  "7A": {
+   "feature": null
+  },
+  "7B": {
+   "feature": "code_mode"
+  }
+ },
+ "config_sha256": {
+  "7A": "da7fe06056915f7ef4966b45587a73936991e2b64a9cd7d19f40b78947840824",
+  "7B": "e08191150bd6d0c0f0db28646bf3bbcc6454df1729ae60c3d6a0fccee36137f7"
+ },
+ "parent_schedule": "f1830dd0d4e8d8156d22d9db8feb9b164692ebca9018977234906f680c0834c2",
+ "reference_settings": {
+  "build": "b13237-e985837fb",
+  "cache": "fresh process per attempt",
+  "context": 32768,
+  "driver_sha256": "60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+  "fixtures": "44b00a017b85445b6f6801844aee6fdebbbb6cf9aa43073f208712b96e9f3c7d",
+  "flags": [
+   "-c",
+   "32768",
+   "-np",
+   "1",
+   "-ngl",
+   "99",
+   "--no-warmup",
+   "--fit",
+   "off",
+   "--jinja",
+   "--no-context-shift",
+   "-t",
+   "8",
+   "--split-mode",
+   "layer",
+   "--tensor-split",
+   "1,1"
+  ],
+  "generate": 2048,
+  "grader": "5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
+  "margin": 512,
+  "max_requests": 30,
+  "model": "qwen3-coder-30b-heretic-Q5_K_M.gguf",
+  "model_sha256": "a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
+  "result_reserve": 1200,
+  "rootfs_sha256": "9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+  "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
+  "schema_version": "1.0.0",
+  "seconds": 1200,
+  "seed": 42,
+  "slots": 1,
+  "system_sha256": "d3b2d2543d79122df9ee08a4300d41b917592af9fe8ad53709b8605cc9e921eb",
+  "temperature": 0,
+  "template_sha256": "32bf2564d2245b98298677d3ac2332ab50bc3279740c13c3974689464b38aa3c"
+ },
+ "rules": "PHASE7.md",
+ "rules_sha256": "4642667b15bee911e61d3885a73bd740d246ef6e0e3525b0d450a8045be77d87",
+ "status": "design only, launch manifest required",
+ "trials": [
+  {
+   "arm": "7B",
+   "order": 1,
+   "pair": "S1-1",
+   "shape": "search"
+  },
+  {
+   "arm": "7A",
+   "order": 2,
+   "pair": "S1-1",
+   "shape": "search"
+  },
+  {
+   "arm": "7A",
+   "order": 3,
+   "pair": "S2-1",
+   "shape": "search"
+  },
+  {
+   "arm": "7B",
+   "order": 4,
+   "pair": "S2-1",
+   "shape": "search"
+  },
+  {
+   "arm": "7B",
+   "order": 5,
+   "pair": "L1-1",
+   "shape": "chain"
+  },
+  {
+   "arm": "7A",
+   "order": 6,
+   "pair": "L1-1",
+   "shape": "chain"
+  },
+  {
+   "arm": "7A",
+   "order": 7,
+   "pair": "A1-1",
+   "shape": "aggregate"
+  },
+  {
+   "arm": "7B",
+   "order": 8,
+   "pair": "A1-1",
+   "shape": "aggregate"
+  },
+  {
+   "arm": "7B",
+   "order": 9,
+   "pair": "P3-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 10,
+   "pair": "P3-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 11,
+   "pair": "P4-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 12,
+   "pair": "P4-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 13,
+   "pair": "R1-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 14,
+   "pair": "R1-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 15,
+   "pair": "R2-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 16,
+   "pair": "R2-1",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 17,
+   "pair": "S1-2",
+   "shape": "search"
+  },
+  {
+   "arm": "7B",
+   "order": 18,
+   "pair": "S1-2",
+   "shape": "search"
+  },
+  {
+   "arm": "7B",
+   "order": 19,
+   "pair": "S2-2",
+   "shape": "search"
+  },
+  {
+   "arm": "7A",
+   "order": 20,
+   "pair": "S2-2",
+   "shape": "search"
+  },
+  {
+   "arm": "7A",
+   "order": 21,
+   "pair": "L1-2",
+   "shape": "chain"
+  },
+  {
+   "arm": "7B",
+   "order": 22,
+   "pair": "L1-2",
+   "shape": "chain"
+  },
+  {
+   "arm": "7B",
+   "order": 23,
+   "pair": "A1-2",
+   "shape": "aggregate"
+  },
+  {
+   "arm": "7A",
+   "order": 24,
+   "pair": "A1-2",
+   "shape": "aggregate"
+  },
+  {
+   "arm": "7A",
+   "order": 25,
+   "pair": "P3-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 26,
+   "pair": "P3-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 27,
+   "pair": "P4-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 28,
+   "pair": "P4-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 29,
+   "pair": "R1-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 30,
+   "pair": "R1-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7B",
+   "order": 31,
+   "pair": "R2-2",
+   "shape": "control"
+  },
+  {
+   "arm": "7A",
+   "order": 32,
+   "pair": "R2-2",
+   "shape": "control"
+  }
+ ],
+ "v3_fixtures": {
+  "A1": {
+   "commit": "7fac46880a485bdabaf97cdb13d255db8fafe636",
+   "editable": [
+    "summary.txt"
+   ],
+   "fixture_hash": "a50eb5fa5bb190a7c90cd4c7b48cfa3290d185e9aebb5e65136ce2e92446b14b",
+   "grader_hash": "12f4909463de2aef7694f2e240aab87ffc1844b526ab513149a4414e806f1d03",
+   "inputs": {
+    "check_format.py": {
+     "executable": false,
+     "sha256": "5067c85e84c6c429cb3ba37fbaf8b1e5301ac4236fd65c7be378cfa9a1df6b1a"
+    },
+    "logs/app-01.txt": {
+     "executable": false,
+     "sha256": "48401809527a80c7868072e2ef13c10530a9c75068b53cbe7d3e36ec3255b6c0"
+    },
+    "logs/app-02.txt": {
+     "executable": false,
+     "sha256": "9980f2630a49990a7884ddcbbae51c5e86bcb63a44d3e28963c19abe8ea82322"
+    },
+    "logs/app-03.txt": {
+     "executable": false,
+     "sha256": "4ce78c1bbfc75ad96e4a0f9e8a64a6ae2738d061c207f2eb4f95bafc62c7d483"
+    },
+    "logs/app-04.txt": {
+     "executable": false,
+     "sha256": "6b4b7ede698c8f1131ae1bd20e6a8018866628f29a7c2961789dd6fc25e37924"
+    },
+    "logs/app-05.txt": {
+     "executable": false,
+     "sha256": "2d9e585e50b696b461ebb41cb55043c03fda34b12c5a5bc439ee3d9dc7b1ce6e"
+    },
+    "logs/app-06.txt": {
+     "executable": false,
+     "sha256": "831502dec6bf81c32f06686b262b3bccae6d76e061c50a8896b3786908e2ac33"
+    },
+    "logs/app-07.txt": {
+     "executable": false,
+     "sha256": "4ec3e34377943b58d396e0c898ff6506014f98b9a7469a7b400864b35a069a36"
+    },
+    "logs/app-08.txt": {
+     "executable": false,
+     "sha256": "352a05ae441044e984dbb25ff2192d71ad4f83ab5fdcecbb1efa08152057bbb6"
+    },
+    "logs/app-09.txt": {
+     "executable": false,
+     "sha256": "c0a6f5dd231fcc34003fbc454516554d0bda527e45658091c7cd9da052cf188b"
+    },
+    "logs/app-10.txt": {
+     "executable": false,
+     "sha256": "9eaaf617e1cae27f57e60993b55b72463f1afe8e82f2b93c714c5d3faac8b04e"
+    },
+    "logs/app-11.txt": {
+     "executable": false,
+     "sha256": "31084b31345e0df60ead4731a48e6021be3822388c4f5ea48fe55f3a811d3ff2"
+    },
+    "logs/app-12.txt": {
+     "executable": false,
+     "sha256": "c6355150c9bfcd900d31bce7b4ee42dd2df1fb283454073558e48084b175046d"
+    },
+    "logs/app-13.txt": {
+     "executable": false,
+     "sha256": "f3c17013f51f39e48c69820cbff60548ce897989e37aec257066fe26a5d1f14b"
+    },
+    "logs/app-14.txt": {
+     "executable": false,
+     "sha256": "28d36af2a7c9ca0f25dafa78ac74086f9622358dceb2a2886bf962c6caa2b9c9"
+    },
+    "logs/app-15.txt": {
+     "executable": false,
+     "sha256": "d2c4eff000b012e57012ec40caa82c9637778ea092e02a17a8a9ac93d13a8989"
+    },
+    "logs/app-16.txt": {
+     "executable": false,
+     "sha256": "64630e2a605fe6a5486544c3ca18ef6a156cbbaa70aa4dfe1504baf6c39849af"
+    },
+    "summary.txt": {
+     "executable": false,
+     "sha256": "56ba36249ea8216ad513b13df3de6c0e490ba214897674d30331f1c7e7edbef3"
+    }
+   },
+   "split": "dev",
+   "task_hash": "cd0464cf4ebf3014ddd9c4c6255d3514511738b4c3d221c9fc647f682f91d230"
+  },
+  "L1": {
+   "commit": "837eac3afb813ebaa6268cf2e9342e2fd4a6868e",
+   "editable": [
+    "cfg/base.cfg",
+    "cfg/gateway.cfg",
+    "cfg/legacy.cfg",
+    "cfg/limits.cfg",
+    "cfg/metrics.cfg",
+    "cfg/net.cfg",
+    "cfg/pool.cfg",
+    "cfg/profile.cfg",
+    "cfg/region.cfg",
+    "cfg/service.cfg",
+    "cfg/tuning.cfg"
+   ],
+   "fixture_hash": "9ab0c398345a534d49498f5ca0ea89935dc0295cf205ed177692171139f265d7",
+   "grader_hash": "58cdb7f9128384755d7ed886f3e0c3d86052661a2a3a29a485e21a9d8e46f628",
+   "inputs": {
+    "cfg/base.cfg": {
+     "executable": false,
+     "sha256": "eaca94b57c282c1c64643f5db824cee25c5b6e6893254a2841bb9e1b14cc3e38"
+    },
+    "cfg/gateway.cfg": {
+     "executable": false,
+     "sha256": "ff3435864f3a383a6ae69fb368fde9b09f0011d67f342eee00f2e8cf09974afc"
+    },
+    "cfg/legacy.cfg": {
+     "executable": false,
+     "sha256": "bba81e94016bd61c4720355a4864aae76c003d4a9a65788d0222e6efe83045b3"
+    },
+    "cfg/limits.cfg": {
+     "executable": false,
+     "sha256": "6d130f700fa37868a9b76bbbe96a1ade5c379a5b0b896799cbb8e341dd156fea"
+    },
+    "cfg/metrics.cfg": {
+     "executable": false,
+     "sha256": "0718c6a8ada13d015c6af22bd4cf83fb271172b51f5d8b695f1a26959baff98d"
+    },
+    "cfg/net.cfg": {
+     "executable": false,
+     "sha256": "0783d84e3b38d749a1cb55366d0b467f17ae3ea117781c62f48cebc709be9321"
+    },
+    "cfg/pool.cfg": {
+     "executable": false,
+     "sha256": "4180864634d90302ce79f541436b55b105a2c284bb0c3cffd3b9fc447e4db84d"
+    },
+    "cfg/profile.cfg": {
+     "executable": false,
+     "sha256": "2c529dadff3c74bda553c9688bece500a633b5f4e3c054f36c6fe109b5b2ade3"
+    },
+    "cfg/region.cfg": {
+     "executable": false,
+     "sha256": "a069085cf39611474fdfc9a2132268765a898226ab4ca62908d24f4a08bf3d33"
+    },
+    "cfg/service.cfg": {
+     "executable": false,
+     "sha256": "4da507dc5b1ceb662b903d03f69965ebb5de9a27f9ed9123061b1a53f767143b"
+    },
+    "cfg/tuning.cfg": {
+     "executable": false,
+     "sha256": "c7d3d4d2e466f7a2fa9e8cec1bd8b2b110d6920475bef1574edf38ff527ef711"
+    },
+    "resolve.py": {
+     "executable": false,
+     "sha256": "f2ad81091413d93dd147c5f8378b3b3957f19ac9734f80cdc3d3b2ddf6c59d63"
+    },
+    "test_public.py": {
+     "executable": false,
+     "sha256": "692ab24aaa181191b290ff463850df1da140006488754e90e88feda312ea76a7"
+    }
+   },
+   "split": "dev",
+   "task_hash": "e8b81eefbdf659f9407f2148371fea6fa45a0c9650381c9977e9124b0f06b938"
+  },
+  "S1": {
+   "commit": "14447b331435c333193404471652b5c590197f93",
+   "editable": [
+    "shop/audit.py",
+    "shop/basket.py",
+    "shop/bundle.py",
+    "shop/cart.py",
+    "shop/catalog.py",
+    "shop/checkout.py",
+    "shop/coupon.py",
+    "shop/courier.py",
+    "shop/fraud.py",
+    "shop/gift.py",
+    "shop/invoice.py",
+    "shop/ledger.py",
+    "shop/loyalty.py",
+    "shop/payout.py",
+    "shop/pricing.py",
+    "shop/promo.py",
+    "shop/returns.py",
+    "shop/review.py",
+    "shop/stock.py",
+    "shop/wallet.py"
+   ],
+   "fixture_hash": "f7dbf5778d4cb221014d67d48c73bf581505f6b61b6927bb1571fd9f2e6f84a2",
+   "grader_hash": "26592f9771eefdcd1ec135e2a21d8cdda1f26a9a229118701b0b024f3799bcd8",
+   "inputs": {
+    "check.py": {
+     "executable": false,
+     "sha256": "f2b221f47f6d3221d3b77eefd4d11df3db7cc4c6940e58b86ef4feacca0eb5e1"
+    },
+    "shop/__init__.py": {
+     "executable": false,
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "shop/audit.py": {
+     "executable": false,
+     "sha256": "bb860bcb1503c2d16df2c572fc68fdcc50dca57abe4249c4ff65280faf4d5372"
+    },
+    "shop/basket.py": {
+     "executable": false,
+     "sha256": "5eb1edb18600af307cd9d9f2ef7eb3647be29e76adf00b694d0ccecdb0bff9ac"
+    },
+    "shop/bundle.py": {
+     "executable": false,
+     "sha256": "e97f460f9fae58c2f1b9e662dbea1d6d2d785522027df811190198372aa5a935"
+    },
+    "shop/cart.py": {
+     "executable": false,
+     "sha256": "8a8be6ded9e7dddc0974b92d964a7a9825216a55b33a2b0db47022e0b72bc278"
+    },
+    "shop/catalog.py": {
+     "executable": false,
+     "sha256": "014db2bda4185cd474c17f483a686830f80d1fa26b2deacbb3e5f256885410e4"
+    },
+    "shop/checkout.py": {
+     "executable": false,
+     "sha256": "65e41a921fe05650f123b37b2950a7a54eae40bcfb3bb4db3b48f6094aba22a0"
+    },
+    "shop/coupon.py": {
+     "executable": false,
+     "sha256": "914acbb957fb0370c98d9eaa4d822ff5015bf8e226f2271275d858d53f4595c1"
+    },
+    "shop/courier.py": {
+     "executable": false,
+     "sha256": "47b03f4e70bee0d978653b078ecd5cf9bdaa4bbd38f55bbe3577bf62f1e00811"
+    },
+    "shop/fraud.py": {
+     "executable": false,
+     "sha256": "06b7198f9acba9c494e35478349a9d40f2386e64c1d315f4171c16b407bcd455"
+    },
+    "shop/gift.py": {
+     "executable": false,
+     "sha256": "7551d367a6175119cc9bb22a33542d86163e8fd891b5a6e82e4f072b6c0db850"
+    },
+    "shop/invoice.py": {
+     "executable": false,
+     "sha256": "e4c080d60671667dec2894a9f2e9cb3edf7c44c5eb7cd7071309e74bfb6a4b95"
+    },
+    "shop/ledger.py": {
+     "executable": false,
+     "sha256": "8aab573978d87cc238625b67b058c7d4f636aad3203f7f0f35d9096a2f320d7f"
+    },
+    "shop/loyalty.py": {
+     "executable": false,
+     "sha256": "0157125a8133efe7c36a37a8952c7dd099e05ab2dc4a546eb82bbee42fa5f2ac"
+    },
+    "shop/payout.py": {
+     "executable": false,
+     "sha256": "a2264a831085c6d522b25e260b44b50365fb3edeca6e57781546e1345ac6b6d4"
+    },
+    "shop/pricing.py": {
+     "executable": false,
+     "sha256": "f41658424af33def96a61c0c58e91c610c967f41229ff34c442ac63bb010b823"
+    },
+    "shop/promo.py": {
+     "executable": false,
+     "sha256": "c4f14701ea1c539b376785ba258aaf821f53e2b2351599395de99d7d93878d92"
+    },
+    "shop/returns.py": {
+     "executable": false,
+     "sha256": "ed018e434595e317fae72053369f746563a04ad6360c5cccef27d907d9ea67bc"
+    },
+    "shop/review.py": {
+     "executable": false,
+     "sha256": "76875c3e66ed7e9f0152c24c6ecb01a420928a877dae26f7d5b23918cddba163"
+    },
+    "shop/stock.py": {
+     "executable": false,
+     "sha256": "0b294e36e5876089166b80da491a7e78ccc6cecf34f85a069b18b7a4d6b19db7"
+    },
+    "shop/tax.py": {
+     "executable": false,
+     "sha256": "812829e9192f023e30e21abe2bc71f9c8898fd316581a405045b87af72d3cee4"
+    },
+    "shop/wallet.py": {
+     "executable": false,
+     "sha256": "1f1f1fde982287d083610962fe83180d657a5fa4ebd761dc999592b48eee3203"
+    }
+   },
+   "split": "dev",
+   "task_hash": "5f5b695b92103aa133fc7015a769d7b58a74f581ba8bb2a81e4ab4932efa4ef5"
+  },
+  "S2": {
+   "commit": "425498f2a625cae5feb016e30953f7fb595904de",
+   "editable": [
+    "handlers/h00.py",
+    "handlers/h01.py",
+    "handlers/h02.py",
+    "handlers/h03.py",
+    "handlers/h04.py",
+    "handlers/h05.py",
+    "handlers/h06.py",
+    "handlers/h07.py",
+    "handlers/h08.py",
+    "handlers/h09.py",
+    "handlers/h10.py",
+    "handlers/h11.py",
+    "handlers/h12.py",
+    "handlers/h13.py",
+    "handlers/h14.py",
+    "handlers/h15.py",
+    "handlers/h16.py",
+    "handlers/h17.py",
+    "handlers/h18.py",
+    "handlers/h19.py",
+    "handlers/h20.py",
+    "handlers/h21.py",
+    "handlers/h22.py",
+    "handlers/h23.py",
+    "handlers/h24.py",
+    "handlers/h25.py",
+    "handlers/h26.py",
+    "handlers/h27.py"
+   ],
+   "fixture_hash": "17fa2d9e60b531aa004975a9ce4b1c6dff4f5a995020b741281465cde5ce8d3f",
+   "grader_hash": "5f6922501981519fd88a8851160ebb44bbbe3bb525c4e3b688c3521e800c2710",
+   "inputs": {
+    "check.py": {
+     "executable": false,
+     "sha256": "50adb37c1d32887cac18660f81c2c5909531e8d1031bbce3b1ffd24dfd42c20e"
+    },
+    "handlers/__init__.py": {
+     "executable": false,
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "handlers/h00.py": {
+     "executable": false,
+     "sha256": "db0bfe0841b9f698c867a62746c3e2745321678888b5bb2c24fe3e433d508309"
+    },
+    "handlers/h01.py": {
+     "executable": false,
+     "sha256": "9da303185bcff09353d02c44d081d25c9aa5c737047fe6d7e29f0604d2dcc7a5"
+    },
+    "handlers/h02.py": {
+     "executable": false,
+     "sha256": "ff732191e097915c56a5ef8e20da03d8e35cf0bc102f94ee22d7333ba32e2aa1"
+    },
+    "handlers/h03.py": {
+     "executable": false,
+     "sha256": "fb06ca07fa6e07c95948a09cd0bcf72db471855eb5f0a0643ed0055ffd665c64"
+    },
+    "handlers/h04.py": {
+     "executable": false,
+     "sha256": "0babf2ca8ab81ed7013654551c31c8a42aaab533683e8aacf0ab3c814cc9ecf3"
+    },
+    "handlers/h05.py": {
+     "executable": false,
+     "sha256": "ee03012c4ff47210bb68eec592539444f9e668c89278d50b505d677671697f17"
+    },
+    "handlers/h06.py": {
+     "executable": false,
+     "sha256": "bf5f836c65f1ffac35d36ee824832ad0819df8e7e997e5bede9bb50754af95de"
+    },
+    "handlers/h07.py": {
+     "executable": false,
+     "sha256": "11079f7fd1c753f59ed7b7c5f7747920f5faa8f95af7675a17eea59d05a48b6c"
+    },
+    "handlers/h08.py": {
+     "executable": false,
+     "sha256": "fd38472a7bc73507d7f0de52f24be9687928fc2d4753ac637bed3df0870cb202"
+    },
+    "handlers/h09.py": {
+     "executable": false,
+     "sha256": "7ae7cc504bfe6b813577dd548bbc0385f4c005c27f2be7b6c2abc60edc1125f0"
+    },
+    "handlers/h10.py": {
+     "executable": false,
+     "sha256": "35e5d27c2e76ce6eb2e328efb92f7115281f39471936e8f41885fd9a7c4d25a4"
+    },
+    "handlers/h11.py": {
+     "executable": false,
+     "sha256": "82a803cb724c01d33f4534fc8697710ce18105e94c1fb0dbab8d7c964ffd58da"
+    },
+    "handlers/h12.py": {
+     "executable": false,
+     "sha256": "94c859b5f6a3422bdec477e29e35b8661aae2d6319feba8d6d7e1c8bcca5835c"
+    },
+    "handlers/h13.py": {
+     "executable": false,
+     "sha256": "975484c532cd3974fd4111842aa9cae67ce6e1ed518ccab18553cca46021ee37"
+    },
+    "handlers/h14.py": {
+     "executable": false,
+     "sha256": "bf1ff2f01065b823c36a376d4283f39719f684a46bced8e37279ade958151407"
+    },
+    "handlers/h15.py": {
+     "executable": false,
+     "sha256": "bf057c0c729246330ae1af84c2353d68ca199c1a64e81966c58dc721b98d6a2c"
+    },
+    "handlers/h16.py": {
+     "executable": false,
+     "sha256": "52076958b313fb28439c03277d1dfcda566aecac67a0537b66b5b9b59589a23f"
+    },
+    "handlers/h17.py": {
+     "executable": false,
+     "sha256": "d717b437325eb77198b75b74bd589cdc44897c8c93ba39d60d27c39dd219a91b"
+    },
+    "handlers/h18.py": {
+     "executable": false,
+     "sha256": "d17bb11efeb19d5db7a9b94d941429111e1e234a6dc47d44bd3b89ca9e7149be"
+    },
+    "handlers/h19.py": {
+     "executable": false,
+     "sha256": "5f638adc37604ffbfe276fe89cef1c78ef89c934a5224cce3a3cc0e25984a8eb"
+    },
+    "handlers/h20.py": {
+     "executable": false,
+     "sha256": "929853d416b2b8992a84acc54ebfe46bc692cfd83708c46ab6dc680c5e1db7e7"
+    },
+    "handlers/h21.py": {
+     "executable": false,
+     "sha256": "e72801015be28718387696b71e44b23255c5dd30cba076d82afa4d425a02d915"
+    },
+    "handlers/h22.py": {
+     "executable": false,
+     "sha256": "6bb89510d68716d0b8de4c428de4000bd421bcb8db8ffef922f33c7ee87cc631"
+    },
+    "handlers/h23.py": {
+     "executable": false,
+     "sha256": "2fdd97e1dae956ef4de60a88900b221bc99058751eabe875f12c52d58a680931"
+    },
+    "handlers/h24.py": {
+     "executable": false,
+     "sha256": "13781bcc0256bceffe93892dce30532fc6d89c577681d1c1d0237fa7282d35a3"
+    },
+    "handlers/h25.py": {
+     "executable": false,
+     "sha256": "317480519cc4dc34661b9897689045b6ccbbc4a7f7ef5a660227f3380f773362"
+    },
+    "handlers/h26.py": {
+     "executable": false,
+     "sha256": "613f6b1bf7c7c810445b451af02c2375bd9f6b3e59891428718d87d98034fcc7"
+    },
+    "handlers/h27.py": {
+     "executable": false,
+     "sha256": "43f9f4d990ea3678860110f6158c3099209869b798989ac172d602f25e5a5c90"
+    },
+    "registry.py": {
+     "executable": false,
+     "sha256": "28f4bd3ab2877438e3451fd2d6fd49a683d903bd7fbb6854e3f9f8145ca5d8fa"
+    }
+   },
+   "split": "dev",
+   "task_hash": "96b5b599a368cb604dc6cb02f69e10dd053566d2fff453f50c5f2f6dc52f27cf"
+  }
+ }
+}
