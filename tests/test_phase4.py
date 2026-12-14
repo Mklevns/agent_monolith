@@ -163,7 +163,7 @@ class Gates(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 m.audit(root)
 
-    def test_scope_failure_stops_without_retry(self):
+    def test_scope_failure_stops_on_third_discard(self):
         from test_phase2 import FixtureRunner
         from test_phase3 import BASE, CFG
 
@@ -173,13 +173,12 @@ class Gates(unittest.TestCase):
 
         runner = FixtureRunner()
         runner.benchmark_scope = True
-        model = Model(
-            [json.loads(choice(1, "bash", command="printf done > out && exit 125")), DONE]
-        )
+        stray = "printf done > out && exit 125"
+        model = Model([json.loads(choice(i, "bash", command=stray)) for i in (1, 2, 3)] + [DONE])
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "discard"
             result = attempt(path, runner, model, BASE, "test", CFG, frame=128)
             self.assertEqual(result["status"], "failed_checks", result)
-            self.assertEqual(result["requests"], 1)
+            self.assertEqual(result["requests"], 3)
             self.assertEqual(result["changed_paths"], [])
             self.assertIsNone(recover(path)["pending_call"])

@@ -147,6 +147,7 @@ class Breaker:
         self.failures: Counter[tuple[str, str, object]] = Counter()
         self.malformed = 0
         self.denied = 0
+        self.discarded = 0
 
     def rejected(self, exc):
         # A well-formed call to a path outside the approved set is a scope mistake,
@@ -395,7 +396,11 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
         messages.extend([msg, dict(role="tool", tool_call_id=key, content=payload)])
         check_time()
         if row.get("error_code") == "discarded_snapshot":
-            raise Stop("failed_checks", "shell workspace violated snapshot policy")
+            # The tree is still the last confirmed one. The tool result names the stray
+            # files, so let the agent correct the command. Repeats still end the run.
+            breaker.discarded += 1
+            if breaker.discarded >= 3:
+                raise Stop("failed_checks", "shell workspace violated snapshot policy")
         if row.get("error_code") == "budget_exhausted":
             raise Stop("budget_exhausted", "tool deadline")
         hint = breaker.observe(name, args, row, compiler_hint="production" in config)

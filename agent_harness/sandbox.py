@@ -145,6 +145,26 @@ def checked(response: Record) -> str:
 class InvalidSnapshot(ValueError):
     """The collector rejected output from a completed command."""
 
+    def __init__(self, message: str, unapproved: tuple[str, ...] = (), more: int = 0) -> None:
+        super().__init__(message)
+        self.unapproved = unapproved
+        self.more = more
+
+
+def unapproved_names(report: dict) -> tuple[tuple[str, ...], int]:
+    """Bound the container's list of stray file names. Malformed detail is dropped, not trusted."""
+    names, more = report.get("unapproved", []), report.get("more", 0)
+    if (
+        set(report) - {"error", "unapproved", "more"}
+        or type(names) is not list
+        or len(names) > 8
+        or type(more) is not int
+        or not 0 <= more <= 512
+        or any(type(n) is not str or not n.isprintable() or not 0 < len(n) <= 120 for n in names)
+    ):
+        return (), 0
+    return tuple(names), more
+
 
 def collect_workspace(runner, name, allowed):
     result = runner.pod(
@@ -157,8 +177,8 @@ def collect_workspace(runner, name, allowed):
         data=json.dumps(sorted(allowed)).encode(),
     )
     tree = decode(checked(result))
-    if tree == {"error": "invalid_snapshot"}:
-        raise InvalidSnapshot("collector rejected workspace")
+    if isinstance(tree, dict) and tree.get("error") == "invalid_snapshot":
+        raise InvalidSnapshot("collector rejected workspace", *unapproved_names(tree))
     try:
         return validate(tree, allowed)
     except ValueError as exc:

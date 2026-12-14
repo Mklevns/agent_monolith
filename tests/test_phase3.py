@@ -382,8 +382,10 @@ class Gates(unittest.TestCase):
             check=check,
         )
         profile = dict(source_revision=runtime.source_hash())
+        stray = "printf done > out && exit 125"
+        # The run continues after a discarded shell snapshot and stops on the third.
         driver = Model(
-            [edit(1), json.loads(choice(2, "bash", command="printf done > out && exit 125"))]
+            [edit(1), *(json.loads(choice(i, "bash", command=stray)) for i in (2, 3, 4))]
         )
         root = self.root / "evidence"
         with (
@@ -399,7 +401,7 @@ class Gates(unittest.TestCase):
         cfg = json.loads((root / "attempt/manifest.json").read_text())["config"]
         self.assertEqual((cfg["feature"], cfg["stage"]), ("verify_on_stop", "5B"))
         self.assertEqual(result["generation_reason"], "shell workspace violated snapshot policy")
-        self.assertEqual(len(driver.requests), 2)
+        self.assertEqual(len(driver.requests), 4)
         return result, calls
 
     def test_production_stop(self):

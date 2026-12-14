@@ -53,7 +53,7 @@ def invoke(
             raise RuntimeError("missing shell exit frame")
         try:
             candidate = collect_workspace(runner, name, allowed)
-        except InvalidSnapshot:
+        except InvalidSnapshot as invalid:
             if not shell:
                 raise
             code = (
@@ -61,8 +61,20 @@ def invoke(
                 if getattr(runner, "benchmark_scope", False) is True
                 else "invalid_tree"
             )
-            raise Reject(code, "Rejected shell output. No changes accepted.") from None
+            raise Reject(code, discard_message(invalid)) from None
     return execution, candidate
+
+
+def discard_message(invalid: InvalidSnapshot) -> str:
+    """Tell the agent why a shell snapshot was discarded so it can avoid repeating it."""
+    if not invalid.unapproved:
+        return "Rejected shell output. No changes accepted."
+    more = f" and {invalid.more} more" if invalid.more else ""
+    return (
+        "Rejected shell output. No changes accepted. The command left files outside the "
+        "approved set: " + ", ".join(invalid.unapproved) + more + ". Write build and scratch "
+        "output under target/ or /tmp, then run the command again."
+    )
 
 
 def snippets(text: str, positions: list[int]) -> str:
