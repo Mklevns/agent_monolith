@@ -258,6 +258,21 @@ def tracked_files(name):
         return paths
 
 
+def campaigns():
+    """Read-only progress of registered benchmark campaigns (events.json start/finish pairs)."""
+    rows = []
+    for name, c in cfg.get("campaigns", {}).items():
+        root = Path(c["dir"])
+        events = read(root/"events.json", [])
+        events = events if isinstance(events, list) else []
+        done = sum(1 for e in events if isinstance(e, dict) and e.get("kind") == "finish")
+        last = events[-1] if events and isinstance(events[-1], dict) else {}
+        current = {k: last.get(k) for k in ("order", "pair", "arm", "shape")} if last.get("kind") == "start" else None
+        rows.append(dict(name=name, done=done, total=int(c["total"]), current=current,
+                         paused=(root/"PAUSE").exists(), found=(root/"events.json").exists()))
+    return rows
+
+
 def summary():
     current = active
     entries = recent_rows(current)
@@ -266,7 +281,7 @@ def summary():
     defaults = runtime_options({})
     return dict(defaults=defaults, runtime=current.get("runtime",defaults) if current else defaults, runs=entries,repos=list(cfg["repos"]),active=current["id"] if current else None,
                 model=Path(cfg.get("model") or "Server selected").name,gpus=gpu(),configured=configured(),
-                bridge=read(STATE/"bridge.json"),draft=draft,csrf=TOKEN)
+                bridge=read(STATE/"bridge.json"),draft=draft,campaigns=campaigns(),csrf=TOKEN)
 
 
 def finish(proc,item):
@@ -446,6 +461,9 @@ if __name__=="__main__":
     parser.add_argument("--configure",type=Path)
     parser.add_argument("--antigravity",action="store_true")
     parser.add_argument("--repo",nargs=2,metavar=("NAME","DIRECTORY"))
+    parser.add_argument("--campaign",nargs=3,metavar=("NAME","DIRECTORY","ATTEMPTS"),
+                        help="show read-only progress of a benchmark campaign directory")
+    parser.add_argument("--forget-campaign",metavar="NAME")
     args=parser.parse_args()
     STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
     (STATE/"tmp").mkdir(mode=0o700,exist_ok=True)
@@ -468,7 +486,17 @@ if __name__=="__main__":
         cfg=json.loads((STATE/"config.json").read_text())
         cfg["repos"][label]=str(repo)
         save(STATE/"config.json",cfg)
-    if args.configure or args.antigravity or args.repo:
+    if args.campaign or args.forget_campaign:
+        cfg=json.loads((STATE/"config.json").read_text())
+        if args.campaign:
+            label,directory,total=args.campaign
+            if not total.isdigit() or int(total) < 1:
+                raise SystemExit("ATTEMPTS must be a positive integer")
+            cfg.setdefault("campaigns",{})[label]=dict(dir=str(Path(directory).resolve(strict=True)),total=int(total))
+        else:
+            cfg.get("campaigns",{}).pop(args.forget_campaign,None)
+        save(STATE/"config.json",cfg)
+    if args.configure or args.antigravity or args.repo or args.campaign or args.forget_campaign:
         sys.exit()
     cfg=json.loads((STATE/"config.json").read_text())
     def shutdown(*_):
