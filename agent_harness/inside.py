@@ -76,10 +76,18 @@ def reportable(name):
     return name.isprintable() and len(name)<=120
 
 
-def collect(allowed):
+SCRATCH_FILES,SCRATCH_FILE_BYTES,SCRATCH_BYTES=32,65536,262144
+
+
+def collect(allowed,scratch=False):
+    """Approved files as a tree. In scratch mode, other small text files are returned
+    separately and the rest are named as dropped instead of failing the snapshot."""
     tree={}
     size=0
     extra=[]
+    texts={}
+    texts_size=0
+    dropped=[]
     def fail(error):
         raise error
     for root,dirs,files in os.walk(".",onerror=fail,followlinks=False):
@@ -104,11 +112,29 @@ def collect(allowed):
                 extra.append(str(path))
                 if len(extra)>512:
                     raise ValueError("too many unapproved files")
+                if scratch:
+                    text=None
+                    if (reportable(str(path)) and info.st_size<=SCRATCH_FILE_BYTES
+                            and len(texts)<SCRATCH_FILES and texts_size+info.st_size<=SCRATCH_BYTES):
+                        try:
+                            text=path.read_bytes().decode()
+                        except UnicodeError:
+                            text=None
+                        if text is not None and "\0" in text:
+                            text=None
+                    if text is None:
+                        dropped.append(str(path))
+                    else:
+                        texts[str(path)]=[bool(info.st_mode&0o100),text]
+                        texts_size+=info.st_size
                 continue
             size+=info.st_size
             if size>4*1024**2 or len(tree)>=512:
                 raise ValueError("oversized output")
             tree[str(path)]=[bool(info.st_mode&0o100),path.read_bytes().decode()]
+    if scratch:
+        shown=[name for name in sorted(dropped) if reportable(name)][:8]
+        return {"tree":tree,"scratch":texts,"dropped":shown,"more":len(dropped)-len(shown)}
     if extra:
         raise Unapproved(sorted(extra))
     return tree
@@ -144,9 +170,11 @@ if __name__=="__main__":
     elif sys.argv[1]=="seed":
         seed()
     elif sys.argv[1]=="collect":
-        allowed=set(json.load(sys.stdin))
+        spec=json.load(sys.stdin)
+        keep=isinstance(spec,dict)
+        allowed=set(spec["allowed"] if keep else spec)
         try:
-            tree=collect(allowed)
+            tree=collect(allowed,keep)
         except Unapproved as exc:
             names=exc.args[0]
             shown=[name for name in names if reportable(name)][:8]

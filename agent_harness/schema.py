@@ -99,7 +99,7 @@ def nearest(path: str, allowed: Collection[str], limit: int = 8) -> str:
     return " Approved paths: " + ", ".join(names[:limit]) + more + "." if names else ""
 
 
-def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
+def parse(raw, seen, allowed, *, notes=False, specs=SPECS, scratch=None):
     """Accept one serialized, non-streaming chat choice with its finish reason."""
     choice = decode(raw)
     if not isinstance(choice, dict) or choice.get("finish_reason") != "tool_calls":
@@ -178,7 +178,11 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
                 path_ok(path)
             except ValueError:
                 raise Reject("unsafe_path", "Use an approved relative path.") from None
-            if path not in allowed:
+            # With scratch files on, write_file may create a path outside the approved set
+            # and the file tools may then use it. Reading other unapproved paths stays denied.
+            if path not in allowed and (
+                scratch is None or (path not in scratch and name != "write_file")
+            ):
                 raise Reject(
                     "denied", "Path is outside the approved file set." + nearest(path, allowed)
                 )

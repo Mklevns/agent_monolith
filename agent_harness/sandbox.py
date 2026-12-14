@@ -166,7 +166,21 @@ def unapproved_names(report: dict) -> tuple[tuple[str, ...], int]:
     return tuple(names), more
 
 
-def collect_workspace(runner, name, allowed):
+SCRATCH_FILES, SCRATCH_BYTES = 32, 262144
+
+
+def scratch_ok(scratch: Tree) -> Tree:
+    """Bound a set of scratch files. They live for one session and never join the patch."""
+    if len(scratch) > SCRATCH_FILES:
+        raise ValueError("too many scratch files")
+    if sum(len(item[1].encode()) for item in scratch.values()) > SCRATCH_BYTES:
+        raise ValueError("scratch files too large")
+    return scratch
+
+
+def collect_workspace(runner, name, allowed, scratch=False):
+    """Return the approved tree. With scratch, return (tree, scratch files, dropped names, more)."""
+    spec = {"allowed": sorted(allowed), "scratch": True} if scratch else sorted(allowed)
     result = runner.pod(
         "exec",
         "-i",
@@ -174,13 +188,41 @@ def collect_workspace(runner, name, allowed):
         *HELPER,
         "collect",
         limit=26 * 1024**2,
-        data=json.dumps(sorted(allowed)).encode(),
+        data=json.dumps(spec).encode(),
     )
     tree = decode(checked(result))
     if isinstance(tree, dict) and tree.get("error") == "invalid_snapshot":
         raise InvalidSnapshot("collector rejected workspace", *unapproved_names(tree))
     try:
-        return validate(tree, allowed)
+        if not scratch:
+            return validate(tree, allowed)
+        if type(tree) is not dict or set(tree) != {"tree", "scratch", "dropped", "more"}:
+            raise ValueError("invalid scratch report")
+        approved = validate(tree["tree"], allowed)
+        names, more = unapproved_names(
+            dict(error="invalid_snapshot", unapproved=tree["dropped"], more=tree["more"])
+        )
+        dropped = list(names)
+        kept: Tree = {}
+        if type(tree["scratch"]) is not dict:
+            raise ValueError("invalid scratch report")
+        for path in sorted(tree["scratch"]):
+            item = tree["scratch"][path]
+            try:
+                candidate = {**kept, path: item}
+                validate({**approved, **candidate}, set(approved) | set(candidate))
+                scratch_ok(candidate)
+                if path in allowed:
+                    raise ValueError("approved path reported as scratch")
+            except ValueError:
+                # Unsafe name, binary content, conflict or over the scratch bounds.
+                if type(path) is str and path.isprintable() and 0 < len(path) <= 120:
+                    dropped.append(path)
+                else:
+                    more += 1
+                continue
+            kept = candidate
+        return approved, kept, tuple(dropped[:8]), more + max(0, len(dropped) - 8)
     except ValueError as exc:
         raise InvalidSnapshot("invalid workspace") from exc
 

@@ -18,6 +18,7 @@ from agent_harness.sandbox import InvalidSnapshot, unapproved_names
 from agent_harness.tools import Session, discard_message
 
 STRAY = "printf done > out && exit 125"
+LINK = "ln -s missing dangling; exit 125"
 NOISY = "echo compile failed; printf x > out; exit 3"
 RELOCK = "echo tests passed; printf v2 > lock"
 
@@ -153,34 +154,34 @@ class Noop(unittest.TestCase):
 
 
 class Attempt(unittest.TestCase):
+    """The agent loop has scratch files on, so a stray text file is kept. A link still discards."""
+
     setUp = test_phase3.Gates.setUp
     play = test_phase3.Gates.play
 
     def test_run_continues_after_a_discard(self):
         self.runner.benchmark_scope = True
-        r = self.play([bash(1), edit(2), DONE], CFG, BASE)
+        r = self.play([bash(1, LINK), edit(2), DONE], CFG, BASE)
         self.assertEqual(r["status"], "verified", r)
         self.assertEqual(r["changed_paths"], [NAME])
         seen = self.model.requests[1]["messages"][-1]["content"]
-        self.assertIn("approved set: out.", seen)
+        self.assertIn("file changes were discarded", seen)
 
     def test_third_discard_stops(self):
         self.runner.benchmark_scope = True
-        r = self.play([bash(1), bash(2), bash(3), DONE], CFG, BASE)
+        r = self.play([bash(1, LINK), bash(2, LINK), bash(3, LINK), DONE], CFG, BASE)
         self.assertEqual(r["status"], "failed_checks", r)
         self.assertEqual(r["requests"], 3)
 
     def test_tool_results_are_kept_host_only(self):
-        self.play([bash(1), edit(2), DONE], CFG, BASE)
+        self.play([bash(1, LINK), edit(2), DONE], CFG, BASE)
         outcomes = [e for e in self.events if e["kind"] == "outcome"]
         self.assertEqual(len(outcomes), 2)
         for e in outcomes:
             kept = json.loads((self.out / "blobs" / e["result_sha256"]).read_text())
             self.assertEqual(kept["status"], e["status"])
-        self.assertIn(
-            "approved set",
-            json.loads((self.out / "blobs" / outcomes[0]["result_sha256"]).read_text())["content"],
-        )
+        first = json.loads((self.out / "blobs" / outcomes[0]["result_sha256"]).read_text())
+        self.assertIn("discarded", first["content"])
 
 
 if __name__ == "__main__":

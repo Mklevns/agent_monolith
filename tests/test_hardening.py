@@ -298,7 +298,9 @@ class Limits(unittest.TestCase):
         keep = logs.save(b"prior", True)
         s = Session(FixtureRunner(), {"a": [False, "ok"]}, {"a"}, editable=[], logs=logs)
 
-        def invoke(runner, tree, allowed, tool, args, timeout, capture, deadline, clock):
+        def invoke(
+            runner, tree, allowed, tool, args, timeout, capture, deadline, clock, scratch=None
+        ):
             capture.feed(struct.pack(">BI3sBIi", 1, 3, b"abc", 3, 4, 0))
             return dict(timeout=False, seconds=0.01, limit=2), {}
 

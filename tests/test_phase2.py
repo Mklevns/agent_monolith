@@ -24,6 +24,8 @@ FIXED = {
     r"printf '\377' > a",
     r"printf '\0' > a",
     "printf done > out && exit 125",
+    "ln -s missing dangling; exit 125",
+    "printf 'fn main() {}' > probe.rs; printf '\\377' > blob.bin; cat mine.rs",
     "echo compile failed; printf x > out; exit 3",
     "echo tests passed; printf v2 > lock",
     "false | true",

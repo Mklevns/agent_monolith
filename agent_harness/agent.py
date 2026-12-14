@@ -105,7 +105,7 @@ def rejected_message(journal, response):
         return None
 
 
-def classify(response, seen, allowed, notes=False, specs=SPECS):
+def classify(response, seen, allowed, notes=False, specs=SPECS, scratch=None):
     choices = response.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or type(choices[0]) is not dict:
         raise Reject("choice_count", "Return exactly one choice.")
@@ -139,7 +139,7 @@ def classify(response, seen, allowed, notes=False, specs=SPECS):
             raise Reject("invalid_final", "Use UTF-8.") from None
         return text, None
     raw = wire(item)
-    return None, (raw, msg, *parse(raw, seen, allowed, notes=notes, specs=specs))
+    return None, (raw, msg, *parse(raw, seen, allowed, notes=notes, specs=specs, scratch=scratch))
 
 
 class Breaker:
@@ -349,6 +349,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
                 session.allowed,
                 flag == "workspace_notes",
                 CODE_SPECS if code else SPECS,
+                getattr(session, "scratch", None),
             )
         except Reject as exc:
             journal.event(
@@ -454,6 +455,7 @@ def attempt(
         session_factory = CodeSession
     # With the loaded model's markup tokens, results escape only those strings.
     special = getattr(model, "special_tokens", None)
+    code_mode = config.get("feature") == "code_mode"
     session = session_factory(
         runner,
         initial,
@@ -462,6 +464,9 @@ def attempt(
         clock=clock,
         counter=Budget(token_counter(model)),
         **(dict(special=special) if special else {}),
+        # Scratch files let the agent write its own test or probe files without
+        # touching the patch. Code mode keeps the strict file set.
+        **(dict(scratch=True) if config.get("scratch", True) and not code_mode else {}),
         editable=config["editable"],
         sandbox_file_ops=config.get("production", {}).get("sandbox_file_ops", True),
     )
