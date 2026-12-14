@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from agent_harness import agent, driver, interventions, output, runtime, snapshot, tools
+from agent_harness import agent, driver, image, interventions, output, runtime, snapshot, tools
+from agent_harness.benchmarks import benchmark_image
 from agent_harness.benchmarks.phase2 import choice
 from agent_harness.benchmarks.pins import PIN
 
@@ -25,7 +26,13 @@ class Portable(unittest.TestCase):
         self.routes = self.root / "custom-driver"
         self.runner = Mock(state=self.root)
         self.runner.prepare.return_value = "image"
-        (self.root / "phase2.tar").write_bytes(b"updated toolchain")
+        # A matching marker lets the synthetic runner skip tar inspection.
+        stub = self.root / "phase2.tar"
+        stub.write_bytes(b"updated toolchain")
+        runtime.store(
+            stub.with_suffix(".helpers.json"),
+            dict(archive_sha256=runtime.digest(stub), helpers=runtime.helper_digests()),
+        )
         self.args = SimpleNamespace(
             repo=self.root / "target", routes=self.routes, gpus="3", pins=None
         )
@@ -204,6 +211,82 @@ for line in sys.stdin:
             self.assertEqual(builder.call_count, 1)
             runtime.ensure_archive(archive, allow_rebuild=True)
             self.assertEqual(builder.call_count, 1)
+
+            marker = archive.with_suffix(".helpers.json")
+            self.assertEqual(json.loads(marker.read_text())["helpers"], runtime.helper_digests())
+            with patch.object(tarfile, "open", side_effect=AssertionError):
+                runtime.ensure_archive(archive, allow_rebuild=True)
+            for damaged in (None, b"{", b"{}", b'{"archive_sha256":"wrong"}'):
+                if damaged is None:
+                    marker.unlink()
+                else:
+                    marker.write_bytes(damaged)
+                result = runtime.ensure_archive(archive, allow_rebuild=True)
+                self.assertEqual(json.loads(marker.read_text())["archive_sha256"], result)
+            self.assertEqual(builder.call_count, 1)
+
+            # Truncate immediately after both complete helpers, before tar end blocks.
+            with tarfile.open(archive) as tar:
+                tar.getmembers()
+                end = tar.offset
+            archive.write_bytes(archive.read_bytes()[:end])
+            runtime.ensure_archive(archive, allow_rebuild=True)
+            self.assertEqual(builder.call_count, 2)
+            archive.write_bytes(b"damaged cache")
+            with patch.object(runtime, "helper_digests", side_effect=AssertionError):
+                pinned = runtime.ensure_archive(archive, allow_rebuild=False)
+                self.assertEqual(pinned, runtime.digest(archive))
+            self.assertEqual(builder.call_count, 2)
+            runtime.ensure_archive(archive, allow_rebuild=True)
+            self.assertEqual(builder.call_count, 3)
+            marker.unlink()
+            archive.write_bytes(b"broken without marker")
+            runtime.ensure_archive(archive, allow_rebuild=True)
+            self.assertEqual(builder.call_count, 4)
+
+    def test_archive_publish_failure_keeps_previous_image(self):
+        target = self.root / "image.tar"
+        target.write_bytes(b"previous")
+        for operation in ("fsync", "replace"):
+            with (
+                self.subTest(operation=operation),
+                patch.object(image.os, operation, side_effect=OSError("write failure")),
+            ):
+                with self.assertRaisesRegex(OSError, "write failure"):
+                    with image.atomic_archive(target) as tmp:
+                        self.assertEqual(tmp.parent, target.parent)
+                        tmp.write_bytes(b"new")
+                self.assertFalse(tmp.exists())
+                self.assertEqual(target.read_bytes(), b"previous")
+        with patch.object(image, "sync_dir") as sync:
+            with image.atomic_archive(target) as tmp:
+                tmp.write_bytes(b"complete")
+            sync.assert_called_once_with(target.parent)
+        self.assertEqual(target.read_bytes(), b"complete")
+
+    def test_benchmark_extension_failure_cleans_up(self):
+        target = self.root / "phase4.tar"
+        target.write_bytes(b"previous")
+        with (
+            patch.object(benchmark_image, "ROOT", self.root),
+            patch.object(benchmark_image, "IMAGE", target),
+            patch.dict(PIN, rootfs_sha256=runtime.digest(self.root / "phase2.tar")),
+            patch.object(benchmark_image, "extend", side_effect=RuntimeError("bad wheel")),
+            self.assertRaisesRegex(RuntimeError, "bad wheel"),
+        ):
+            benchmark_image.build()
+        self.assertEqual(target.read_bytes(), b"previous")
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_system_library_paths(self):
+        for prefix in ("lib", "lib64", "lib/x86_64-linux-gnu"):
+            self.assertEqual(image.archive_path("/" + prefix + "/a.so"), "usr/" + prefix + "/a.so")
+            self.assertEqual(
+                image.archive_path("/usr/" + prefix + "/a.so"), "usr/" + prefix + "/a.so"
+            )
+        with patch.object(benchmark_image.subprocess, "check_output", return_value="\n"):
+            with self.assertRaisesRegex(RuntimeError, "purelib"):
+                benchmark_image.purelib()
 
     def test_driver_broken_pipe(self):
         self.script("sys.exit(0)")
