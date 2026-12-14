@@ -13,6 +13,17 @@ systemctl --user restart agent-monolith
 
 The name is the dropdown label. Reusing a name changes its local mapping. Register only trusted, ordinary Git checkouts. The CLI reads the exact HEAD and refuses dirty or unsupported checkouts. Select editable files and optionally read-only or new files in New run. Enter one relative path per line, without a leading ./ or slash. Mention the intended paths explicitly in the task. Add a trusted offline check. It will run inside a disposable rootless container. Review every exported patch before applying it. Re-run opens an editable form using the current checkout HEAD.
 
+## Campaign progress
+
+To show a progress bar for a benchmark campaign in the sidebar, register its evidence directory and number of attempts, then restart the service. The console only reads `events.json` and `PAUSE` there. It never starts, pauses or changes a run.
+
+```bash
+python3 server.py --campaign "Phase 7 sentinel" ~/claude/evidence/p7 32
+systemctl --user restart agent-monolith
+```
+
+Remove it with `python3 server.py --forget-campaign "Phase 7 sentinel"`.
+
 ## Antigravity
 
 The stdio server is registered as monolith in ~/.gemini/config/mcp_config.json. It offers two tools. monolith_status returns a coarse last-run status and the local URL. monolith_draft places one text-only draft in the console. Ask Antigravity to use monolith_draft with the task description. In the console choose Review, select the repository, enter file paths and supply your own check. Starting requires a local operator. The bridge cannot run commands or fetch source, credentials, patches, prompts or logs. Anything entered in Antigravity is subject to that application's own processing. Keep sensitive material local.

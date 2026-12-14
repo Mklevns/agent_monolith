@@ -48,7 +48,7 @@ function side(){
  $('#connection').innerHTML=anti+'Antigravity <span class="dot '+(state.configured&&state.bridge?.client==='antigravity-client'?'good':'warn')+'"></span>'
  $('#connection').title=state.configured&&state.bridge?.client==='antigravity-client'?'Antigravity initialized':'View integration'
  $('#connection').setAttribute('aria-label',$('#connection').title)
- $('#hardware').innerHTML='<div class="row"><span><i class="dot good"></i>Local runtime</span>'+icon('cpu','purple')+'</div>'+state.gpus.map(([id,name,used,total])=>'<div class="gpu">GPU '+esc(id)+'<meter max="'+Number(total)+'" value="'+Number(used)+'"></meter>'+(Number(used)/1024).toFixed(1)+' GB</div>').join('')+(!state.gpus.length?'<p>GPU telemetry unavailable</p>':'')
+ $('#hardware').innerHTML='<div class="row"><span><i class="dot good"></i>Local runtime</span>'+icon('cpu','purple')+'</div>'+state.gpus.map(([id,name,used,total])=>'<div class="gpu">GPU '+esc(id)+'<meter max="'+Number(total)+'" value="'+Number(used)+'"></meter>'+(Number(used)/1024).toFixed(1)+' GB</div>').join('')+(!state.gpus.length?'<p>GPU telemetry unavailable</p>':'')+(state.campaigns||[]).map(c=>'<div class="gpu" title="'+esc(c.current?'Attempt '+c.current.order+' · '+c.current.pair+' · '+c.current.arm+' · '+c.current.shape:'')+'">'+esc(c.name)+'<meter max="'+Number(c.total)+'" value="'+Number(c.done)+'"></meter>'+Number(c.done)+' / '+Number(c.total)+(c.paused?' · paused':!c.found?' · not started':c.done>=c.total?' · done':c.current?' · #'+Number(c.current.order)+' '+esc(c.current.arm):'')+'</div>').join('')
  $('#notice').textContent=state.draft?'1':''
  $('#draft').innerHTML=state.draft?anti+' Antigravity draft ready'+btn('draft','task','Review')+btn('dismiss','close','Dismiss','icon'):''
 }

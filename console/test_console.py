@@ -36,6 +36,20 @@ class ConsoleTests(unittest.TestCase):
             server.gpu()
             self.assertEqual(query.call_count, 2)
 
+    def test_campaign_progress(self):
+        root = self.path / "p7"
+        root.mkdir()
+        server.cfg["campaigns"] = {"Phase 7": dict(dir=str(root), total=32)}
+        self.assertEqual(server.campaigns()[0]["found"], False)
+        start = dict(order=1, pair="S1-1", arm="7B", shape="search", kind="start")
+        server.save(root / "events.json", [start, dict(start, kind="finish"), dict(start, order=2, kind="start")])
+        row = server.campaigns()[0]
+        self.assertEqual((row["done"], row["total"], row["current"]["order"], row["paused"]), (1, 32, 2, False))
+        (root / "PAUSE").touch()
+        (root / "events.json").write_text("{broken")
+        row = server.campaigns()[0]
+        self.assertEqual((row["done"], row["current"], row["paused"]), (0, None, True))
+
     @patch.object(server, "gpu", return_value=[])
     def test_summary_cache(self, gpu):
         path = self.path / "run-1.json"
