@@ -102,8 +102,9 @@ class Gates(unittest.TestCase):
 
     def test_scope_and_pending(self):
         self.runner.benchmark_scope = True
-        command = json.loads(choice(2, "bash", command="printf done > out && exit 125"))
-        r = self.play("verify_on_stop", [edit(1), command])
+        stray = "printf done > out && exit 125"
+        commands = [json.loads(choice(i, "bash", command=stray)) for i in (2, 3, 4)]
+        r = self.play("verify_on_stop", [edit(1), *commands])
         self.assertEqual(r["status"], "verified", r)
         self.assertEqual(r["changed_paths"], [NAME])
         self.assertEqual(r["generation_status"], "failed_checks")

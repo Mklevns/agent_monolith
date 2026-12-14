@@ -64,9 +64,22 @@ def inspect():
 SKIP={"target","build","dist","__pycache__",".pytest_cache",".agent_notes.md"}
 
 
+class Unapproved(ValueError):
+    """Regular files outside the approved set. Names are data for the host to bound."""
+
+
+def reportable(name):
+    try:
+        name.encode()
+    except UnicodeError:
+        return False
+    return name.isprintable() and len(name)<=120
+
+
 def collect(allowed):
     tree={}
     size=0
+    extra=[]
     def fail(error):
         raise error
     for root,dirs,files in os.walk(".",onerror=fail,followlinks=False):
@@ -86,10 +99,18 @@ def collect(allowed):
                 raise ValueError("link or special file")
             if name in SKIP:
                 continue
+            if str(path) not in allowed:
+                # Keep walking so the agent learns every stray name, within a bound.
+                extra.append(str(path))
+                if len(extra)>512:
+                    raise ValueError("too many unapproved files")
+                continue
             size+=info.st_size
-            if str(path) not in allowed or size>4*1024**2 or len(tree)>=512:
-                raise ValueError("unapproved or oversized output")
+            if size>4*1024**2 or len(tree)>=512:
+                raise ValueError("oversized output")
             tree[str(path)]=[bool(info.st_mode&0o100),path.read_bytes().decode()]
+    if extra:
+        raise Unapproved(sorted(extra))
     return tree
 
 
@@ -126,6 +147,10 @@ if __name__=="__main__":
         allowed=set(json.load(sys.stdin))
         try:
             tree=collect(allowed)
+        except Unapproved as exc:
+            names=exc.args[0]
+            shown=[name for name in names if reportable(name)][:8]
+            tree={"error":"invalid_snapshot","unapproved":shown,"more":len(names)-len(shown)}
         except ValueError:
             tree={"error":"invalid_snapshot"}
         print(json.dumps(tree,ensure_ascii=False))

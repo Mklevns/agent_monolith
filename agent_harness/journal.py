@@ -118,7 +118,8 @@ class Journal:
             call_id=self.pending,
             tree=self.checkpoint(tree),
             status=response["status"],
-            result_sha256=sha(encoded(response)),
+            # Host-only copy of what the model saw. The key equals the recorded hash.
+            result_sha256=self.blob(encoded(response)),
             error_code=response.get("error_code"),
             exit_code=response.get("exit_code"),
             **(
