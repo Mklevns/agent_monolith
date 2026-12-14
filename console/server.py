@@ -20,6 +20,11 @@ TOKEN = secrets.token_hex(32)
 PORT = 8787
 ORIGIN = f"http://127.0.0.1:{PORT}"
 LOCK = threading.Lock()
+GPU_LOCK = threading.Lock()
+GPU_TTL_S = 3.0
+GPU_CACHE = None
+SUMMARY_LOCK = threading.Lock()
+SUMMARY_CACHE = {}
 active = None
 
 
@@ -128,6 +133,15 @@ def detail(item):
 
 
 def gpu():
+    global GPU_CACHE
+    with GPU_LOCK:
+        if GPU_CACHE is None or time.monotonic() - GPU_CACHE[0] >= GPU_TTL_S:
+            rows = query_gpu()
+            GPU_CACHE = time.monotonic(), rows
+        return GPU_CACHE[1]
+
+
+def query_gpu():
     try:
         output = subprocess.check_output(["nvidia-smi","--query-gpu=index,name,memory.used,memory.total,utilization.gpu",
                                           "--format=csv,noheader,nounits"],timeout=3,text=True)
@@ -136,14 +150,57 @@ def gpu():
         return []
 
 
+def stat_sig(path):
+    try:
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def summary_row(item, current):
+    status = item.get("status") or read(Path(item["path"])/"result.json", {}).get("status", "unknown")
+    if status == "running" and (not current or current["id"] != item["id"]):
+        status = "interrupted"
+    return {**{k:item[k] for k in ("id","started","repo","title")}, "status":status}
+
+
+def recent_rows(current):
+    with SUMMARY_LOCK:
+        paths = sorted(STATE.glob("run-*.json"), key=run_sort_key, reverse=True)
+        for deleted in SUMMARY_CACHE.keys() - set(paths):
+            del SUMMARY_CACHE[deleted]
+        rows = []
+        for path in paths:
+            sig = stat_sig(path)
+            cached = SUMMARY_CACHE.get(path)
+            if cached:
+                previous, result, result_sig, row = cached
+                if sig == previous and stat_sig(result) == result_sig and (
+                    not current or current["id"] != row["id"]
+                ):
+                    rows.append(row)
+                    continue
+                del SUMMARY_CACHE[path]
+            item = read(path)
+            if not item:
+                continue
+            result = Path(item["path"]) / "result.json"
+            result_sig = stat_sig(result)
+            item["title"] = title_for(item.get("task", ""))
+            row = summary_row(item, current)
+            rows.append(row)
+            if sig and item.get("status") != "running" and row["status"] not in (
+                "running", "interrupted", "unknown"
+            ) and (not current or current["id"] != row["id"]):
+                SUMMARY_CACHE[path] = sig, result, result_sig, row
+        return rows
+
+
 def summary():
-    entries=[]
-    current=active
-    for item in history():
-        status=item.get("status") or read(Path(item["path"])/"result.json",{}).get("status","unknown")
-        if status=="running" and (not current or current["id"]!=item["id"]):
-            status="interrupted"
-        entries.append({**{k:item[k] for k in ("id","started","repo","title")},"status":status})
+    current = active
+    entries = recent_rows(current)
+    entries.extend(summary_row(item, current) for item in cfg["history"])
     draft=read(STATE/"draft.json")
     return dict(runs=entries,repos=list(cfg["repos"]),active=current["id"] if current else None,
                 model=Path(cfg["model"]).name,gpus=gpu(),configured=configured(),

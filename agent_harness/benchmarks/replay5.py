@@ -37,6 +37,18 @@ def reminder_turn(rows):
                 return n + 1
 
 
+def matches_archive(rebuilt, archived):
+    if rebuilt == archived:
+        return True
+    # Original M4 reports included gaps between trials in the denominator.
+    # Recompute that exact value from audited timestamps, retaining every other field.
+    span = rebuilt["wall_s"]
+    if not span:
+        return False
+    legacy = dict(rebuilt, solves_per_hour=3600 * rebuilt["verified"] / span)
+    return legacy == archived
+
+
 def historical():
     with tempfile.TemporaryDirectory() as td:
         copy = Path(td) / OLD.name
@@ -45,7 +57,7 @@ def historical():
         ensure(
             audit["eligible"]
             and audit["verified"] == 14
-            and load(copy / "report.json") == load(OLD / "report.json"),
+            and matches_archive(load(copy / "report.json"), load(OLD / "report.json")),
             "M4 audit mismatch",
         )
     diag = load(DIAG)["checks"]

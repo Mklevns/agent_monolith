@@ -41,9 +41,20 @@ class FixtureRunner:
         self.starts = 0
 
     @contextmanager
-    def container(self, *args):
+    def container(self, *args, seed_tree=None):
         self.starts += 1
         with TemporaryDirectory() as td, chdir(td):
+            if seed_tree is not None:
+                sandbox.checked(
+                    self.pod(
+                        "exec",
+                        "-i",
+                        "fixture",
+                        *sandbox.HELPER,
+                        "seed",
+                        data=json.dumps(seed_tree).encode(),
+                    )
+                )
             yield "fixture"
 
     def pod(self, *args, **kwargs):
@@ -183,8 +194,8 @@ class Dispatcher(unittest.TestCase):
     def test_cleanup_failure_after_real_publish(self):
         class MissedCleanup(FixtureRunner):
             @contextmanager
-            def container(self, *args):
-                with super().container(*args) as name:
+            def container(self, *args, seed_tree=None):
+                with super().container(*args, seed_tree=seed_tree) as name:
                     yield name
                     if Path("b").read_text() != "written":
                         raise AssertionError("missing write")

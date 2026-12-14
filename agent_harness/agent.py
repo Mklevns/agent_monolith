@@ -399,6 +399,7 @@ def attempt(
         clock=clock,
         counter=token_counter(model),
         editable=config["editable"],
+        sandbox_file_ops=config.get("production", {}).get("sandbox_file_ops", True),
     )
     if config.get("feature") == "code_mode":
         session.journal = journal

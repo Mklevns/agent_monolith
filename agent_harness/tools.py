@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection
 
 from .common import Clock, Record, Tree
 from .output import Capture, Logs, clip, fits, page, result, wire
-from .sandbox import HELPER, TOOL, InvalidSnapshot, Runner, checked, collect_workspace
+from .sandbox import TOOL, InvalidSnapshot, Runner, checked, collect_workspace
 from .schema import SPECS, Reject, decode, parse
 from .snapshot import MAX_FILES, path_ok, validate
 
@@ -25,8 +25,7 @@ def invoke(
     clock: Clock = time.monotonic,
 ) -> tuple[Record, Tree]:
     """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host."""
-    with runner.container(timeout, "/host-secret") as name:
-        checked(runner.pod("exec", "-i", name, *HELPER, "seed", data=json.dumps(tree).encode()))
+    with runner.container(timeout, "/host-secret", seed_tree=tree) as name:
         shell = tool == "bash"
         if shell != (capture is not None):
             raise ValueError("only shell commands require framed capture")
@@ -140,12 +139,14 @@ class Session:
         tree: Tree,
         allowed: Collection[str],
         *,
+        sandbox_file_ops: bool = True,
         counter: Callable[[str], int] = len,
         deadline: float | None = None,
         logs: Logs | None = None,
         editable: Collection[str] | None = None,
         clock: Clock = time.monotonic,
     ) -> None:
+        self.sandbox_file_ops = sandbox_file_ops
         self.runner = runner
         self.allowed = frozenset(allowed)
         self.editable = self.allowed if editable is None else frozenset(editable)
@@ -246,6 +247,11 @@ class Session:
                 raise Reject("invalid_tree", "Check path conflicts, size and file type.") from None
             if row["status"] == "noop":
                 return row, self._tree
+            if not self.sandbox_file_ops and tool in ("edit_file", "write_file"):
+                self.command_timeout(args)
+                return clip(
+                    dict(row, workspace_changed=expected != self._tree), self.counter
+                ), expected
         capture = Capture(self.logs, tail_limit=0) if shell else None
         execution, after = invoke(
             self.runner,
