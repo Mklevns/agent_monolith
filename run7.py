@@ -25,8 +25,8 @@ from agent_harness.fixtures import ensure
 from agent_harness.journal import sha, encoded, store
 from agent_harness.sandbox import Runner
 
-run6.pre = pre
 _audit6 = run6.audit_one
+_verify6 = run6.verify_live
 ERRORS = {"budget_exhausted", "infrastructure_error", "stalled", "context_limit", "unknown_execution_state"}
 BRIDGE = {"bridge_protocol", "call_limit", "script_timeout"}
 
@@ -67,7 +67,7 @@ def freeze(root, spec, model):
 
 
 def verify_live(root, m, model, pin):
-    run6._verify_live6(root, m, model, pin)
+    _verify6(root, m, model, pin)
     ensure(digest(root/"bridge.json") == m["bridge_sha256"] and
            digest(root/"v3controls.json") == m["v3_controls_sha256"], "bridge or v3 control drift")
 
@@ -168,11 +168,14 @@ def index(root, spec, events, pin, m):
         return state
 
 
-run6._verify_live6 = run6.verify_live
-run6.verify_live = verify_live
-run6.config_for = config_for
-run6.audit_one = audit_one
-run6.index = index
+def install():
+    """Point the shared Phase 6 runner at Phase 7. Only the run7 CLI calls this,
+    so importing run7 (for tests) leaves run6 untouched."""
+    run6.pre = pre
+    run6.verify_live = verify_live
+    run6.config_for = config_for
+    run6.audit_one = audit_one
+    run6.index = index
 
 
 if __name__ == "__main__":
@@ -184,6 +187,7 @@ if __name__ == "__main__":
     root = args.root.resolve()
     ensure(not root.is_relative_to(Path.cwd()), "external evidence required")
     os.umask(0o077)
+    install()
     bench.VERSION.set(2)
     spec = pre.design()
     model = (Path.cwd().parent/spec["reference_settings"]["model"]).resolve()
