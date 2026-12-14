@@ -102,3 +102,47 @@ class Workflow(unittest.TestCase):
             f.write(b"{")
         with self.assertRaisesRegex(RuntimeError, "unknown_execution_state"):
             cli.apply_attempt(args)
+
+    def test_rebuild(self):
+        from agent_harness import runtime
+
+        archive = self.repo / "phase2.tar"
+        archive.write_bytes(b"old")
+
+        def build(path):
+            path.write_bytes(b"new")
+            return sha(b"new")
+
+        with patch.object(runtime, "build", side_effect=build) as mock:
+            with self.assertRaisesRegex(RuntimeError, "pin mismatch"):
+                runtime.rebuild_image(archive, "a" * 64)
+            self.assertEqual(archive.read_bytes(), b"old")
+            runtime.rebuild_image(archive)
+            runtime.rebuild_image(archive)
+            self.assertEqual(mock.call_count, 3)
+            self.assertEqual(archive.read_bytes(), b"new")
+            self.assertTrue(archive.with_suffix(".helpers.json").exists())
+
+    def test_progress_and_check(self):
+        import json
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+
+        from test_phase3 import BASE, CFG, DONE, Grader, Model, call
+
+        from agent_harness import agent, interventions
+
+        cfg = dict(CFG, check="private check")
+        self.assertNotIn("private check", interventions.prompt("task", cfg))
+        cfg["share_check"] = True
+        model = Model([call(1), DONE])
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            report = agent.attempt(
+                self.root, Grader(), model, BASE, "task", cfg, on_event=cli.show_progress
+            )
+            cli.emit(report, True)
+        self.assertIn("read_file", err.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertEqual(json.loads(out.getvalue())["requests"], 2)
+        self.assertEqual(str(model.requests[1]["messages"]).count("private check"), 1)

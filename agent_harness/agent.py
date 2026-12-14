@@ -147,7 +147,7 @@ class Breaker:
             f"Rejected ({exc.code}). {str(exc)[:180]} Send one complete tool call or a final answer."
         )
 
-    def observe(self, name, args, row):
+    def observe(self, name, args, row, *, compiler_hint=True):
         target = args.get("path", args.get("command", args.get("script", "")).strip())
         if name == "bash":
             target = re.sub(r"/tmp/[\w.-]+", "/tmp/*", target)
@@ -170,12 +170,21 @@ class Breaker:
         if strikes >= 3:
             raise Stop("stalled", f"three equivalent {name} failures")
         if strikes == 2:
+            if name == "bash" and compiler_hint:
+                cue = next(
+                    (line for line in row["content"].splitlines() if "error" in line.lower()),
+                    row["content"],
+                )
+                return user(
+                    "Inspect the diagnostic and change the command or source before retrying. Tool output: "
+                    + " ".join(cue.split())[:240]
+                )
             return user(
                 {
+                    "bash": "Inspect the diagnostic and change the failing command or source before retrying.",
                     "edit_file": "Read the current lines and include unique surrounding text.",
                     "write_file": "Check the destination. Edit existing files instead of recreating them.",
                     "read_file": "Check the approved path and line or log cursor.",
-                    "bash": "Inspect the diagnostic and change the failing command or source before retrying.",
                 }[name]
             )
         return None
@@ -204,7 +213,7 @@ def account(report: Record, response: Record, input_tokens: int) -> None:
             report[bucket][dest] = None if value is None or old is None else old + scale * value
 
 
-def loop(model, session, journal, report, task, frame, clock, config=None):
+def loop(model, session, journal, report, task, frame, clock, config=None, on_event=None):
     config = config or {}
     flag = config.get("feature")
     code = flag == "code_mode"
@@ -269,6 +278,10 @@ def loop(model, session, journal, report, task, frame, clock, config=None):
             input_tokens=input_tokens,
             remaining_s=round(session.deadline - clock(), 3),
         )
+        if on_event:
+            on_event(
+                f"[req {number}/{config.get('max_requests', MAX_REQUESTS)}] generating ({input_tokens:,} tok)"
+            )
         try:
             start = clock()
             try:
@@ -345,6 +358,10 @@ def loop(model, session, journal, report, task, frame, clock, config=None):
             )
             payload = wire(row)
         journal.outcome(tree, row, tool_us=round((clock() - start) * 1e6))
+        if on_event:
+            on_event(
+                f"[req {number}/{config.get('max_requests', MAX_REQUESTS)}] {name} {args.get('path', '')} -> {row['status']} ({input_tokens:,} tok, {clock() - journal.start:.1f}s)"
+            )
         if changed and config.get("stage"):
             journal.event("checkpoint_change", request=number, tree=sha(encoded(tree)))
         messages.extend([msg, dict(role="tool", tool_call_id=key, content=payload)])
@@ -353,7 +370,7 @@ def loop(model, session, journal, report, task, frame, clock, config=None):
             raise Stop("failed_checks", "shell workspace violated snapshot policy")
         if row.get("error_code") == "budget_exhausted":
             raise Stop("budget_exhausted", "tool deadline")
-        hint = breaker.observe(name, args, row)
+        hint = breaker.observe(name, args, row, compiler_hint="production" in config)
         if flag == "finish_hint" and number < MAX_REQUESTS and reminder.observe(changed):
             journal.event("finish_hint", request=number)
             messages.append(
@@ -377,6 +394,7 @@ def attempt(
     *,
     clock: Clock = time.monotonic,
     frame: int | None = None,
+    on_event=None,
     session_factory=Session,
     verifier=grade,
     deadline: float | None = None,
@@ -413,7 +431,9 @@ def attempt(
                 report["timing_s"]["count"] += clock() - started
             report["framing_reserve"] = frame
             try:
-                report["answer"] = loop(model, session, journal, report, task, frame, clock, config)
+                report["answer"] = loop(
+                    model, session, journal, report, task, frame, clock, config, on_event
+                )
             except Stop as stop:
                 session.close()
                 report.update(generation_status=stop.status, generation_reason=str(stop))

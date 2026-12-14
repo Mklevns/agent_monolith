@@ -7,6 +7,7 @@ import tarfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .agent import (
     CTX,
@@ -25,7 +26,7 @@ from .common import MODEL_FAILURE, Record, digest, encoded, ensure, sha
 from .doctor import gpu_memory
 from .driver import flags_for, launch
 from .image import build
-from .journal import recover, store
+from .journal import recover, store, sync_dir
 from .prompt import SYSTEM, request, user
 from .schema import TOOLS, VERSION, decode
 from .snapshot import manifest
@@ -97,6 +98,7 @@ def production_options(args):
         sandbox_file_ops=bool(
             getattr(args, "sandbox_file_ops", False) or getattr(args, "pins", None)
         ),
+        rebuild_image=getattr(args, "rebuild_image", False),
         pins=load_pins(getattr(args, "pins", None)),
     )
 
@@ -162,6 +164,18 @@ def archive_helpers_stale(archive: Path, archive_sha: str, expected: dict[str, s
     return False
 
 
+def rebuild_image(archive: Path, pin=None):
+    helpers = helper_digests()
+    with TemporaryDirectory(dir=archive.parent) as directory:
+        staged = Path(directory) / archive.name
+        checksum = build(staged)
+        ensure(pin is None or checksum == pin, "pin mismatch: rootfs_sha256")
+        staged.replace(archive)
+        sync_dir(archive.parent)
+    store(archive.with_suffix(".helpers.json"), dict(archive_sha256=checksum, helpers=helpers))
+    return checksum
+
+
 def ensure_archive(archive: Path, *, allow_rebuild: bool) -> str:
     if archive.exists():
         archive_sha = digest(archive)
@@ -192,9 +206,12 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
     actual: Record = dict(schema_sha256=sha(schema), driver_sha256=digest(routes))
     pins = options["pins"]
     archive = runner.state / "phase2.tar"
-    actual["rootfs_sha256"] = ensure_archive(
-        archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
-    )
+    if not strict and options.get("rebuild_image"):
+        actual["rootfs_sha256"] = rebuild_image(archive, pins.get("rootfs_sha256"))
+    else:
+        actual["rootfs_sha256"] = ensure_archive(
+            archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
+        )
     identity = file_identity(model)
     actual["model_sha256"] = cached_model_digest(
         runner.state, model, identity, force_hash=strict or "model_sha256" in pins

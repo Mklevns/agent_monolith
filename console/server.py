@@ -269,7 +269,7 @@ def start(payload):
             raise ValueError("Dirty repository. Use a clean checkout.")
         if any(not (repo/f).is_file() for f in files+other) or any((repo/f).exists() for f in created):
             raise ValueError("Check file paths against the selected checkout")
-        args=[sys.executable,"-B","-m","agent_harness","run","--json","--model",cfg["model"],
+        args=[sys.executable,"-B","-m","agent_harness","run","--json","--verbose","--model",cfg["model"],
               "--repo",str(repo),"--commit",commit,"--task="+task]
         for opt in ("routes","gpus","pins"):
             if cfg.get(opt):

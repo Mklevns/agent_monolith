@@ -13,13 +13,30 @@ from .agent import (
 )
 from .common import Record, encoded, ensure, sha
 from .journal import recover, store
-from .runtime import one, preflight, production_options, production_profile, source_hash
+from .runtime import (
+    one,
+    preflight,
+    production_options,
+    production_profile,
+    rebuild_image,
+    source_hash,
+)
 from .sandbox import Runner
 from .schema import decode
 from .snapshot import MAX_FILES, apply_patch, expand_tracked, path_ok, resolve_commit, snapshot
 
 
 def execute(args: argparse.Namespace, root: Path) -> Record:
+    if args.action == "rebuild-image":
+        runner = Runner(args.state_dir)
+        with runner.lock():
+            checksum = rebuild_image(runner.state / "phase2.tar")
+        return dict(
+            status="pass",
+            stop_reason="image rebuilt " + checksum,
+            rootfs_sha256=checksum,
+            evidence_dir=str(runner.state),
+        )
     if args.action == "apply":
         return apply_attempt(args)
     if args.action == "recover":
@@ -32,7 +49,10 @@ def execute(args: argparse.Namespace, root: Path) -> Record:
         )
     rev, base, allowed, editable = selection(args)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    print("Evidence", root, file=sys.stderr, flush=True)
+    verbose = getattr(args, "verbose", None)
+    progress = sys.stderr.isatty() if verbose is None else verbose
+    if progress:
+        print("Evidence", root, file=sys.stderr, flush=True)
     revision = source_hash()
     models = [args.model] if args.model else list(Path(".").glob("*.gguf"))
     ensure(len(models) == 1 and models[0].is_file(), "select a single GGUF with --model")
@@ -46,9 +66,26 @@ def execute(args: argparse.Namespace, root: Path) -> Record:
             allowed=allowed,
             editable=editable,
             check=args.check,
+            share_check=getattr(args, "share_check", False),
             commit=rev,
         )
-        return one(root, "attempt", runner, model, base, args.task, config)
+        return one(
+            root,
+            "attempt",
+            runner,
+            model,
+            base,
+            args.task,
+            config,
+            on_event=show_progress if progress else None,
+        )
+
+
+def show_progress(message):
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def emit(report: Record, machine: bool, details: Callable[[Record], None] | None = None) -> int:
@@ -79,6 +116,8 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
     if action == "recover":
         parser.add_argument("directory")
         parser.add_argument("--no-write", action="store_true")
+    elif action == "rebuild-image":
+        parser.add_argument("--state-dir", type=Path, default=Path(".m1-cache"))
     elif action == "apply":
         parser.add_argument("directory")
         parser.add_argument("--repo", type=Path, required=True)
@@ -86,6 +125,11 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
         parser.add_argument("--allow-unverified", action="store_true")
     else:
         parser.add_argument("--model", type=Path)
+        parser.add_argument("--rebuild-image", action="store_true")
+        parser.add_argument("--share-check", action="store_true")
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument("--verbose", action="store_true", default=None)
+        group.add_argument("--quiet", action="store_false", dest="verbose")
         parser.description = "Select at least one tracked input with --file or --read-only."
         parser.add_argument(
             "--routes",
@@ -125,6 +169,8 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
 
 
 def cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.action == "run" and args.share_check and not args.check:
+        parser.error("--share-check requires --check")
     if args.action == "run" and not (
         args.file
         or args.read_only
@@ -162,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description="Local coding agent and diagnostics.")
     # Keep ordinary runs independent of campaign imports and historical assets.
-    diagnostics = not args or args[0] not in {"run", "recover", "apply"}
+    diagnostics = not args or args[0] not in {"run", "recover", "apply", "rebuild-image"}
     if diagnostics:
         from .benchmarks import commands as campaigns
 
@@ -174,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     configure(
         commands.add_parser("recover", help="Recover the last confirmed snapshot from an attempt"),
         "recover",
+    )
+    configure(
+        commands.add_parser("rebuild-image", help="Refresh the local toolchain archive"),
+        "rebuild-image",
     )
     configure(commands.add_parser("apply", help="Check or apply a reviewed attempt"), "apply")
     if diagnostics:

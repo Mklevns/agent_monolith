@@ -209,3 +209,5 @@ agent-harness recover "$ATTEMPT" --no-write
 agent-harness apply "$ATTEMPT" --repo "$REPO" --check
 agent-harness apply "$ATTEMPT" --repo "$REPO"
 ```
+
+Use `agent-harness rebuild-image [--state-dir DIR] [--json]` after host toolchain upgrades, or add `--rebuild-image` to a run. A mismatched rootfs pin leaves the previous archive intact. Progress goes to stderr on terminals. Override with `--verbose` or `--quiet`. Only use `--share-check` with a check command safe to reveal to the model. Independent verification still runs separately.
