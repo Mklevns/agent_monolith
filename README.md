@@ -93,7 +93,7 @@ agent-harness run \
   --routes "$PWD/routes" \
   --model "$MODEL" \
   --repo "$REPO" \
-  --commit "$(git -C "$REPO" rev-parse --verify HEAD)" \
+  --commit HEAD \
   --file pagination.py \
   --read-only test_pagination.py \
   --task "Fix the off-by-one boundary error in pagination.py" \
@@ -197,3 +197,15 @@ Evaluated offline on Fedora 45 using `Qwen3-Coder-30B-A3B` (`Q5_K_M`, 32,768-tok
 * **Disabled optional features:** Workspace scope guidance, automatic post-edit hooks, completion reminders, working scratchpad notes, and mid-run context rebuilding were evaluated in Phase 5 and left **disabled** in v1.0.0 because they either regressed solve rates or never activated within the 32K window.
 * **Run-to-run variance at `temperature=0`:** Minor non-determinism in `llama.cpp` GPU execution still produces occasional variance across identical seeds (`seed=42`).
 * **Kernel trust boundary:** Rootless Podman containers share the host kernel; use a disposable VM if running untrusted or hostile repositories.
+
+### Selecting inputs and applying reviewed patches
+
+The default commit is HEAD. The manifest records its full SHA. Repeat `--dir src` or `--glob 'tests/*.py'` for editable tracked files and use `--read-only-dir` or `--read-only-glob` for protected inputs. Patterns use case-sensitive fnmatch, so * also matches slashes. Excluded paths are skipped. Empty selections, overlapping roles and more than 512 destinations fail.
+
+Use `recover --no-write` to audit an archive. Only apply trusted, reviewed evidence to a clean checkout at the original commit. The check leaves the checkout untouched. Applying changes the working tree without staging. Only an explicit `--allow-unverified` permits a completed unverified run.
+
+```sh
+agent-harness recover "$ATTEMPT" --no-write
+agent-harness apply "$ATTEMPT" --repo "$REPO" --check
+agent-harness apply "$ATTEMPT" --repo "$REPO"
+```
