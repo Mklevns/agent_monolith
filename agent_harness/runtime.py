@@ -20,6 +20,7 @@ from .agent import (
     report_for,
     wall_timer,
 )
+from .cache import load_cache, remember
 from .common import MODEL_FAILURE, Record, digest, encoded, ensure, sha
 from .doctor import gpu_memory
 from .driver import flags_for, launch
@@ -102,6 +103,22 @@ def file_identity(path):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
+def cached_model_digest(state, model, identity, *, force_hash):
+    path = state / "model_hashes.json"
+    key = str(model.resolve())
+    cache = {} if force_hash else load_cache(path)
+    entry = cache.get(key)
+    checksum = None
+    if isinstance(entry, dict) and entry.get("identity") == identity:
+        checksum = entry.get("sha256")
+    if not isinstance(checksum, str) or not re.fullmatch("[0-9a-f]{64}", checksum):
+        checksum = digest(model)
+    ensure(identity == file_identity(model), "model changed during hashing")
+    if not force_hash:
+        remember(path, cache, key, dict(identity=identity, sha256=checksum), 32)
+    return checksum
+
+
 def helper_digests() -> dict[str, str]:
     package = Path(__file__).resolve().parent
     return {name: digest(package / name) for name in ("inside.py", "tool_helper.py")}
@@ -176,8 +193,9 @@ def preflight(runner, model, *, benchmark_image=None, production=None):
         archive, allow_rebuild=not strict and "rootfs_sha256" not in pins
     )
     identity = file_identity(model)
-    actual["model_sha256"] = digest(model)
-    ensure(identity == file_identity(model), "model changed during hashing")
+    actual["model_sha256"] = cached_model_digest(
+        runner.state, model, identity, force_hash=strict or "model_sha256" in pins
+    )
     check_pins(actual, {k: v for k, v in pins.items() if k in actual})
     if benchmark_image is not None:
         archive, expected = benchmark_image

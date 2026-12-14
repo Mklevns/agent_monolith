@@ -41,6 +41,43 @@ class Portable(unittest.TestCase):
         self.routes.write_text("#!/usr/bin/python3 -I\nimport time, sys, json, os\n" + code)
         self.routes.chmod(0o700)
 
+    def test_model_cache(self):
+        cache = self.root / "model_hashes.json"
+        cache.write_text("{")
+        def lookup():
+            return runtime.cached_model_digest(
+                self.root, self.model, runtime.file_identity(self.model), force_hash=False
+            )
+        with patch.object(runtime, "digest", wraps=runtime.digest) as hashed:
+            self.assertEqual(lookup(), lookup())
+            hashed.assert_called_once_with(self.model)
+            self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+            self.model.write_bytes(b"updated")
+            lookup()
+            self.assertEqual(hashed.call_count, 2)
+            with patch.object(runtime, "file_identity", side_effect=[runtime.file_identity(self.model), []]):
+                with self.assertRaisesRegex(RuntimeError, "model changed"):
+                    lookup()
+            for i in reversed(range(33)):
+                self.model = self.root / str(i)
+                self.model.touch()
+                lookup()
+            entries = json.loads(cache.read_text())
+            self.assertEqual(len(entries), 32)
+            self.assertNotIn(str(self.root / "32"), entries)
+
+    def test_model_cache_bypass(self):
+        self.routes.touch()
+        (self.root / "routes").touch()
+        options = runtime.production_options(self.args)
+        with chdir(self.root), patch.object(runtime, "digest", wraps=runtime.digest) as hashed:
+            profile = runtime.preflight(self.runner, self.model, production=options)
+            options["pins"] = {"model_sha256": profile["model_sha256"]}
+            runtime.preflight(self.runner, self.model, production=options)
+            with self.assertRaisesRegex(RuntimeError, "rootfs_sha256"):
+                runtime.preflight(self.runner, self.model)
+            self.assertEqual(hashed.call_args_list.count(call(self.model)), 3)
+
     def test_production(self):
         self.script("""
 for line in sys.stdin:
