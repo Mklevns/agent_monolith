@@ -7,9 +7,10 @@ import time
 
 from .journal import Journal, patch_info, sha, encoded, store
 from .output import token_counter, wire
-from .probes import request, user, scripted
-from .schema import parse, decode, Reject
+from .probes import request, user, scripted, CODE_SYSTEM, SYSTEM
+from .schema import parse, decode, Reject, SPECS, CODE_SPECS, CODE_TOOLS, TOOLS
 from .tools import Session
+from .codemode import CodeSession
 from .verify import grade
 from . import interventions as exp
 
@@ -63,7 +64,7 @@ def measure_frame(model):
     return max(128,max(lengths)+32)
 
 
-def classify(response,seen,allowed,notes=False):
+def classify(response,seen,allowed,notes=False,specs=SPECS):
     choices=response.get("choices")
     if not isinstance(choices,list) or len(choices)!=1 or type(choices[0]) is not dict:
         raise Reject("choice_count","Return exactly one choice.")
@@ -87,7 +88,7 @@ def classify(response,seen,allowed,notes=False):
             raise Reject("invalid_final","Use UTF-8.") from None
         return text,None
     raw=wire(item)
-    return None,(raw,msg,*parse(raw,seen,allowed,notes=notes))
+    return None,(raw,msg,*parse(raw,seen,allowed,notes=notes,specs=specs))
 
 
 class Breaker:
@@ -102,7 +103,7 @@ class Breaker:
         return user(f"Rejected ({exc.code}). {str(exc)[:180]} Send one complete tool call or a final answer.")
 
     def observe(self,name,args,row):
-        target=args.get("path",args.get("command","").strip())
+        target=args.get("path",args.get("command",args.get("script","")).strip())
         if name=="bash":
             target=re.sub(r"/tmp/[\w.-]+","/tmp/*",target)
         key=(name,target)
@@ -147,6 +148,9 @@ def account(report,response,n):
 def loop(model,session,journal,report,task,frame,clock,config=None):
     config=config or {}
     flag=config.get("feature")
+    code=flag=="code_mode"
+    def build(messages,limit):
+        return request(messages,limit,tools=CODE_TOOLS if code else TOOLS,system=CODE_SYSTEM if code else SYSTEM)
     messages=[user(exp.prompt(task,config))]
     reminder=exp.Reminder()
     breaker=Breaker()
@@ -156,7 +160,7 @@ def loop(model,session,journal,report,task,frame,clock,config=None):
             raise Stop("budget_exhausted","wall deadline")
     while report["requests"]<MAX_REQUESTS:
         check_time()
-        body=request(messages,GENERATE)
+        body=build(messages,GENERATE)
         prior_count=timing["count"]
         start=clock()
         report["preflights"]+=1
@@ -167,9 +171,9 @@ def loop(model,session,journal,report,task,frame,clock,config=None):
         limit=CTX-GENERATE-MARGIN-RESULT-frame
         if flag=="context_rebuild" and n>=.7*CTX and n>limit:
             def count(history):
-                return model("count",request(history,GENERATE))["input_tokens"]
+                return model("count",build(history,GENERATE))["input_tokens"]
             messages=exp.rebuild(messages,count,min(limit,CTX//2))
-            body=request(messages,GENERATE)
+            body=build(messages,GENERATE)
             before=n
             n=count(messages)
             if type(n) is not int or n<=0:
@@ -202,7 +206,8 @@ def loop(model,session,journal,report,task,frame,clock,config=None):
                               evaluated=ts.get("prompt_n"),cached=ts.get("cache_n"),
                               prefill_ms=ts.get("prompt_ms"),decode_ms=ts.get("predicted_ms"),
                               count_us=round(timing["count"]*1e6),model_us=round(timing["model"]*1e6))
-            answer,call=classify(response,session.seen,session.allowed,flag=="workspace_notes")
+            answer,call=classify(response,session.seen,session.allowed,flag=="workspace_notes",
+                                 CODE_SPECS if code else SPECS)
         except Reject as exc:
             journal.event("rejected",request=number,code=exc.code)
             messages.append(breaker.rejected(exc))
@@ -257,7 +262,11 @@ def attempt(out,runner,model,initial,task,config,*,clock=time.monotonic,frame=No
     first=len(metrics)
     if config.get("feature")=="workspace_notes":
         session_factory=exp.NotesSession
+    if config.get("feature")=="code_mode":
+        session_factory=CodeSession
     session=session_factory(runner,initial,config["allowed"],deadline=deadline,counter=token_counter(model),editable=config["editable"])
+    if config.get("feature")=="code_mode":
+        session.journal=journal
     try:
         with wall_timer(deadline-clock()):
             if clock()>=deadline:

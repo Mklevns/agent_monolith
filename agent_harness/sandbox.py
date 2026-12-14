@@ -224,12 +224,16 @@ class Runner:
         return [args[0],"--label",OWNER+"="+self.owner,*args[1:]]
 
     @contextmanager
-    def container(self,timeout,canary,memory_mb=1024):
-        if self.journal.exists():
+    def container(self,timeout,canary,memory_mb=1024,*,marker=True):
+        """marker=False is for the code-mode script container, which lives while tool
+        containers start and stop inside it. It carries the owner label, so reap()
+        removes it after a crash without the single durable marker."""
+        if marker and self.journal.exists():
             self.reap()
         name="ah-m1-"+uuid.uuid4().hex
         args=self.launch_args(name,timeout+60,memory_mb)
-        publish(self.journal,name.encode())
+        if marker:
+            publish(self.journal,name.encode())
         metric={"name":name}
         self.metrics.append(metric)
         try:
@@ -246,6 +250,10 @@ class Runner:
             yield name
         finally:
             metric["teardown_s"]=self.remove(name)
+
+    def script_argv(self,name):
+        return ["/usr/bin/podman","--default-mounts-file",str(self.mounts_file),"exec","-i",name,
+                "/usr/bin/python3","-I","-B","-c"]
 
     def run(self,tree,allowed,argv,timeout=15,canary="/host-secret"):
         if type(timeout) is not int or not 1<=timeout<=600:

@@ -5,7 +5,7 @@ import threading
 import time
 
 from .sandbox import HELPER, TOOL, InvalidSnapshot, checked, collect_workspace
-from .schema import Reject, parse, decode
+from .schema import Reject, parse, decode, SPECS
 from .snapshot import validate, MAX_FILES, path_ok
 from .output import Logs, Capture, clip, fits, page, result, wire
 
@@ -104,6 +104,7 @@ class Session:
         self.lock = threading.RLock()
 
     virtual_notes=False
+    specs=SPECS
 
     @property
     def tree(self):
@@ -115,12 +116,13 @@ class Session:
             self.logs.entries.clear()
             self.closed = True
 
-    def dispatch(self, raw):
+    def dispatch(self, raw, specs=None):
         with self.lock:
             try:
                 if self.closed:
                     raise Reject("session_closed","Start a new session.")
-                key,tool,args = parse(raw,self.seen,self.allowed,notes=self.virtual_notes)
+                key,tool,args = parse(raw,self.seen,self.allowed,notes=self.virtual_notes,
+                                      specs=self.specs if specs is None else specs)
                 self.seen.add(key)
                 if tool in ("write_file","edit_file") and args["path"] not in self.editable and not (self.virtual_notes and args["path"]==".agent_notes.md"):
                     raise Reject("protected_path","This file is read-only.")
@@ -136,7 +138,8 @@ class Session:
             except Reject as exc:
                 row = result("error",str(exc),error_code=exc.code)
             except Exception as exc:
-                self.failure = type(exc).__name__ + ": " + str(exc)[:600]
+                # Keep the first cause when a bridged call already stopped the session.
+                self.failure = self.failure or type(exc).__name__ + ": " + str(exc)[:600]
                 # No follow-up execution after an uncertain result or failed teardown.
                 self.close()
                 row = result("runner_error","Workspace not accepted. Session stopped.",error_code="runner_error")
