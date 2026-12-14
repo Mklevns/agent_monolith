@@ -132,6 +132,7 @@ def provenance() -> Record:
 
 
 def build_manifest(spec, entries, profile, image, rounds, cycle, harness, helpers, verified):
+    from ..agent import CALM_AFTER, FALLBACK_TEMPERATURE, MAX_FALLBACKS
     from ..output import CHARS, LARGE_CHARS, LARGE_TOKENS, TOKENS
 
     tasks = [
@@ -167,8 +168,16 @@ def build_manifest(spec, entries, profile, image, rounds, cycle, harness, helper
             seconds=profile["seconds"],
             generate=profile["generate"],
         ),
-        # No loop breaker exists yet. The fields are fixed now so later runs compare cleanly.
-        loop_breaker=dict(enabled=False, fallback=None),
+        loop_breaker=dict(
+            enabled=True,
+            stage_1="repeat answered with a notice and the earlier result, temperature 0",
+            fallback=dict(
+                temperature=FALLBACK_TEMPERATURE,
+                max_per_attempt=MAX_FALLBACKS,
+                seed_rule="base seed + fallback index",
+            ),
+            disarm_after_fresh_calls=CALM_AFTER,
+        ),
         task_set=dict(
             id=spec["id"],
             tier=spec["tier"],

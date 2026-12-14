@@ -1,5 +1,6 @@
 """Single-agent runtime loop. The model can request a tool, never a verdict."""
 
+import copy
 import re
 import signal
 import time
@@ -12,8 +13,8 @@ from . import interventions as exp
 from .codemode import CodeSession
 from .common import Clock, Record, Tree, encoded, sha
 from .journal import Journal, patch_info, store
-from .output import LARGE_TOKENS, Budget, token_counter, wire
-from .prompt import CODE_SYSTEM, SYSTEM, request, scripted, user
+from .output import LARGE_TOKENS, Budget, clip, token_counter, wire
+from .prompt import CODE_SYSTEM, SEED, SYSTEM, TEMPERATURE, request, scripted, user
 from .sandbox import Runner
 from .schema import CODE_SPECS, CODE_TOOLS, SPECS, TOOLS, Reject, decode, parse
 from .tools import Session
@@ -173,6 +174,95 @@ def classify(response, seen, allowed, notes=False, specs=SPECS, scratch=None):
     return None, (raw, msg, *parse(raw, seen, allowed, notes=notes, specs=specs, scratch=scratch))
 
 
+FALLBACK_TEMPERATURE, MAX_FALLBACKS, CALM_AFTER = 0.4, 2, 3
+
+
+class LoopBreaker:
+    """Detect a call that repeats an earlier one with nothing changed, and break the cycle.
+
+    Stage 1 (state mutation, temperature 0): the repeated call is not run again. Its tool
+    result is a notice plus the earlier result, so the context changes deterministically.
+    Stage 2 (bounded fallback): if the next repeat comes while the breaker is still armed,
+    that reply is discarded and the same request is regenerated at FALLBACK_TEMPERATURE
+    with seed base + fallback index. At most MAX_FALLBACKS per attempt.
+    Stage 3: a further repeat ends generation as a safe stop.
+
+    A call counts as a repeat while the tree and scratch files are unchanged. Running a
+    different shell command forgets other shell results, because it may have changed
+    build output that they depend on.
+    """
+
+    def __init__(self, report, settings=None):
+        settings = settings or {}
+        self.enabled = settings.get("enabled", True)
+        self.temperature = settings.get("temperature", FALLBACK_TEMPERATURE)
+        self.max_fallbacks = settings.get("max_fallbacks", MAX_FALLBACKS)
+        self.stats = report["loop_breaker"]
+        self.report = report
+        self.seen: dict[tuple[str, bytes], tuple[int, Record]] = {}
+        self.armed = False
+        self.calm = 0
+        self.override: tuple[float, int] | None = None
+
+    def sampling(self) -> tuple[float, int]:
+        return self.override or (TEMPERATURE, SEED)
+
+    def changed(self) -> None:
+        """The tree or the scratch files changed, so earlier results no longer predict anything."""
+        self.seen.clear()
+        self.armed = False
+        self.calm = 0
+
+    def record(self, name, args, number, row) -> None:
+        """Remember a call that actually ran."""
+        key = (name, encoded(args))
+        if name == "bash":
+            for other in [k for k in self.seen if k[0] == "bash" and k != key]:
+                del self.seen[other]
+        self.seen[key] = (number, row)
+        self.calm += 1
+        if self.calm >= CALM_AFTER:
+            self.armed = False
+
+    def check(self, name, args):
+        """Return None for a fresh call, or ("mutate", earlier) / ("fallback", seed) / ("stop",)."""
+        if not self.enabled:
+            return None
+        earlier = self.seen.get((name, encoded(args)))
+        if earlier is None:
+            return None
+        self.stats["detected"] += 1
+        self.calm = 0
+        if not self.armed:
+            self.armed = True
+            self.stats["mutations"] += 1
+            return ("mutate", earlier)
+        index = len(self.stats["fallbacks"]) + 1
+        if index > self.max_fallbacks:
+            self.stats["stopped"] = True
+            return ("stop",)
+        self.override = (self.temperature, SEED + index)
+        self.report["loop_breaker_used"] = True
+        return ("fallback", SEED + index)
+
+
+def repeat_notice(earlier_request: int, row: Record) -> Record:
+    """Stage 1 tool result: say the call was a repeat and show the earlier result again."""
+    text = (
+        f"Not run again. This is the same call as request {earlier_request} and nothing has "
+        "changed since, so the result is the same (repeated below). If the task is complete, "
+        "give your final answer now. Otherwise take a different approach.\n"
+        f"--- result from request {earlier_request} ---\n" + row.get("content", "")
+    )
+    return dict(
+        status="repeat",
+        workspace_changed=False,
+        content=text,
+        truncated=bool(row.get("truncated")),
+        repeat_of=earlier_request,
+    )
+
+
 class Breaker:
     def __init__(self):
         self.failures: Counter[tuple[str, str, object]] = Counter()
@@ -276,12 +366,19 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
     flag = config.get("feature")
     code = flag == "code_mode"
 
+    loops = LoopBreaker(
+        report, dict(config.get("loop_breaker") or {}, **({"enabled": False} if code else {}))
+    )
+
     def build(messages, limit):
+        temperature, seed = loops.sampling()
         return request(
             messages,
             limit,
             tools=CODE_TOOLS if code else TOOLS,
             system=CODE_SYSTEM if code else SYSTEM,
+            temperature=temperature,
+            seed=seed,
         )
 
     messages = [user(exp.prompt(task, config))]
@@ -352,6 +449,8 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             start = clock()
             try:
                 response = model("chat", body)
+                # A fallback applies to one request only.
+                loops.override = None
             finally:
                 timing["model"] += clock() - start
             check_time()
@@ -398,12 +497,49 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
             return answer
         raw, msg, key, name, args = call
         check_time()
+        verdict = loops.check(name, args)
+        if verdict is not None:
+            journal.event(
+                "loop_detected",
+                request=number,
+                tool=name,
+                arguments=journal.blob(encoded(args)),
+                action=verdict[0],
+                repeat_of=loops.seen[(name, encoded(args))][0],
+                # The reply itself is kept only when it is discarded (fallback or stop).
+                **(
+                    {}
+                    if verdict[0] == "mutate"
+                    else dict(message=rejected_message(journal, response))
+                ),
+            )
+        if verdict is not None and verdict[0] == "stop":
+            journal.event("loop_stop", request=number)
+            raise Stop("stalled", "repetition")
+        if verdict is not None and verdict[0] == "fallback":
+            # Drop this reply and regenerate the same request above temperature 0. The
+            # stage 1 notice is still in the context.
+            temperature, seed = loops.sampling()
+            report["loop_breaker"]["fallbacks"].append(
+                dict(request=number + 1, temperature=temperature, seed=seed)
+            )
+            journal.event("loop_fallback", request=number + 1, temperature=temperature, seed=seed)
+            continue
         journal.intent(key, name, args, number)
         check_time()
         start = clock()
-        payload = session.dispatch(raw)
+        scratch_before = copy.deepcopy(getattr(session, "scratch", None))
+        if verdict is not None:
+            # Stage 1: answer the repeated call without running it again.
+            earlier_request, earlier_row = verdict[1]
+            session.seen.add(key)
+            row = clip(repeat_notice(earlier_request, earlier_row), session.counter)
+            payload = wire(row, session.special)
+            journal.event("loop_mutation", request=number, repeat_of=earlier_request)
+        else:
+            payload = session.dispatch(raw)
+            row = decode(payload)
         timing["tools"] += clock() - start
-        row = decode(payload)
         if row["status"] == "runner_error":
             journal.event("runner_error", request=number, detail=session.failure)
             raise Stop("infrastructure_error", "runner stopped without confirmed outcome")
@@ -411,6 +547,10 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
         changed = tree != journal.tree
         if changed:
             report["last_change_request"] = number
+        if changed or getattr(session, "scratch", None) != scratch_before:
+            loops.changed()
+        elif verdict is None and row["status"] != "runner_error":
+            loops.record(name, args, number, row)
         if flag == "workspace_notes" and args.get("path") == exp.NOTE:
             journal.event("note", request=number, tool=name, status=row["status"])
         if (
@@ -448,7 +588,12 @@ def loop(model, session, journal, report, task, frame, clock, config=None, on_ev
                 raise Stop("failed_checks", "shell workspace violated snapshot policy")
         if row.get("error_code") == "budget_exhausted":
             raise Stop("budget_exhausted", "tool deadline")
-        hint = breaker.observe(name, args, row, compiler_hint="production" in config)
+        # A repeat was not run, so it is neither a new failure nor a success.
+        hint = (
+            None
+            if verdict is not None
+            else breaker.observe(name, args, row, compiler_hint="production" in config)
+        )
         if flag == "finish_hint" and number < max_requests and reminder.observe(changed):
             journal.event("finish_hint", request=number)
             messages.append(
