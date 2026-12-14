@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Collection
 
 from .snapshot import MAX_BYTES, path_ok
 
@@ -87,6 +88,17 @@ def decode(raw):
         raise Reject("invalid_json", "Supply one complete JSON object.") from None
 
 
+def nearest(path: str, allowed: Collection[str], limit: int = 8) -> str:
+    """Name the approved path the model probably meant, or list the approved paths."""
+    base = path.rstrip("/").rsplit("/", 1)[-1]
+    close = sorted(p for p in allowed if p.rsplit("/", 1)[-1] == base or p.endswith("/" + path))
+    if close:
+        return " Did you mean " + " or ".join(close[:limit]) + "?"
+    names = sorted(allowed)
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return " Approved paths: " + ", ".join(names[:limit]) + more + "." if names else ""
+
+
 def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
     """Accept one serialized, non-streaming chat choice with its finish reason."""
     choice = decode(raw)
@@ -167,7 +179,9 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS):
             except ValueError:
                 raise Reject("unsafe_path", "Use an approved relative path.") from None
             if path not in allowed:
-                raise Reject("denied", "Path is outside the approved file set.")
+                raise Reject(
+                    "denied", "Path is outside the approved file set." + nearest(path, allowed)
+                )
         if args.get("end", 2**31 - 1) < args.get("start", 1):
             raise Reject("invalid_range", "end must be at least start.")
         if name == "edit_file" and not args["old"]:

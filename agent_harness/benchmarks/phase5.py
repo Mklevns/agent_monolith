@@ -140,7 +140,7 @@ def details(root):
             ensure(r["elapsed_s"] < 1200 and r["teardown_complete"], "deadline or cleanup")
         generation = r["generation_status"]
         reason = r.get("generation_reason", "final")
-        if reason == "three malformed replies" and denied == 3:
+        if (reason == "three malformed replies" and denied == 3) or reason == "five denied paths":
             reason = "denied path limit"
         data[tag] = dict(
             status=r["status"],
