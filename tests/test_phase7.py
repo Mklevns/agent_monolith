@@ -151,7 +151,9 @@ class HostPins(unittest.TestCase):
             runner.lock = lambda: __import__("contextlib").nullcontext()
             with (
                 patch.object(run7, "Runner", return_value=runner),
-                patch.object(run7.benchmark_image, "build", return_value=HOST["rootfs_sha256"]),
+                patch.object(
+                    run7.run6.benchmark_image, "build", return_value=HOST["rootfs_sha256"]
+                ),
                 patch.object(run7.q, "profile") as profile,
                 patch.object(run7.q, "identity", return_value=HOST["grader"]),
                 patch.object(run7.codemode, "qualify", return_value=dict(status="pass", checks={})),
@@ -159,7 +161,7 @@ class HostPins(unittest.TestCase):
                     run7.bench, "controls", side_effect=lambda r, d, k, f: (d / f).write_text("{}")
                 ),
                 patch.object(
-                    run7,
+                    run7.run6,
                     "digest",
                     side_effect=lambda p: (
                         HOST["driver_sha256"] if p == Path("routes") else "e" * 64

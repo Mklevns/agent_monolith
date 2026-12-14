@@ -19,12 +19,12 @@ import statistics
 from contextlib import closing
 from pathlib import Path
 
-from .. import codemode, runtime
+from .. import codemode
 from ..common import digest, encoded, ensure, sha
 from ..journal import store
 from ..sandbox import Runner
 from . import benchmark as bench
-from . import benchmark_image, metrics, phase3, phase4, run6
+from . import metrics, phase3, phase4, run6
 from . import preflight7 as pre
 from . import qualification as q
 
@@ -38,8 +38,6 @@ ERRORS = {
     "unknown_execution_state",
 }
 BRIDGE = {"bridge_protocol", "call_limit", "script_timeout"}
-# Pinned by the Phase 7 schedule instead of the parent baseline (routes.cpp has changed).
-EXEMPT = ("driver_sha256",)
 
 
 def requalify(root, spec, model):
@@ -51,21 +49,13 @@ def requalify(root, spec, model):
     runner = Runner(q.ROOT)
     runner.benchmark_scope = True
     keys = tuple(k for k in pre.SHAPES if k in bench.V3)
-    implementation = q.identity()
     with runner.lock():
-        image = benchmark_image.build()
-        q.profile(runner, model, image, EXEMPT)
+        pins = run6.observe_host_pins(runner, model)
         bridge = codemode.qualify(runner)
         store(root / "bridge.json", bridge)
         ensure(bridge["status"] == "pass", "bridge qualification: " + repr(bridge["checks"]))
         bench.controls(runner, root, keys, "v3controls.json")
-    ensure(q.identity() == implementation, "source changed during requalification")
-    pins = dict(rootfs_sha256=image, driver_sha256=digest(Path("routes")), grader=implementation)
-    if spec["host_pins"] == "pinned":
-        ensure(
-            all(spec["reference_settings"][k] == v for k, v in pins.items()), "host pin mismatch"
-        )
-    store(root / "host_pins.json", dict(host_pins=pins, source_revision=runtime.source_hash()))
+    run6.record_host_pins(root, spec, pins)
     return digest(root / "bridge.json"), digest(root / "v3controls.json")
 
 
@@ -76,7 +66,7 @@ def freeze(root, spec, model):
     root.mkdir(mode=0o700)
     phase3.gates(root)
     print("Regression gates passed", flush=True)
-    frozen = q.qualify(root, model, EXEMPT)
+    frozen = q.qualify(root, model, run6.EXEMPT)
     ensure(frozen == phase4.validate(root), "qualification")
     m = run6.manifest(root, spec, q.load(root / "profile.json"), frozen)
     m["bridge_sha256"], m["v3_controls_sha256"] = requalify(root, spec, model)

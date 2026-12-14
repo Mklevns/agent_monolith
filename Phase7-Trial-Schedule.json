@@ -12,7 +12,7 @@
   "7B": "bf1cd132eb69cb0f41212f4741ba45e54ed48b7e8ff52ba5f297b21a57099dcf"
  },
  "host_pins": "pending",
- "parent_schedule": "f1830dd0d4e8d8156d22d9db8feb9b164692ebca9018977234906f680c0834c2",
+ "parent_schedule": "ecf84a5d4c4086098c3809b4d245994923d284ab105a432802ee205da73b0b26",
  "reference_settings": {
   "build": "b13237-e985837fb",
   "cache": "fresh process per attempt",

@@ -1,6 +1,7 @@
 """Serial M6-01. Run from a clean Git checkout on the qualified host."""
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -20,12 +21,14 @@ from ..journal import recover, store, sync_dir
 from ..sandbox import Runner
 from ..snapshot import manifest as tree_manifest
 from . import benchmark as bench
-from . import metrics, phase3, phase4
+from . import benchmark_image, metrics, phase3, phase4
 from . import preflight6 as pre
 from . import qualification as q
 from .sweep import memory_stats, monitor
 
 pause = False
+# Pinned by the campaign schedule instead of the parent baseline (routes.cpp has changed).
+EXEMPT = ("driver_sha256",)
 
 
 def request_pause(*_):
@@ -107,12 +110,39 @@ def manifest(root, spec, profile, frozen):
     )
 
 
+def observe_host_pins(runner, model):
+    """Build the benchmark image and check the strict profile. Call inside runner.lock()."""
+    implementation = q.identity()
+    image = benchmark_image.build()
+    q.profile(runner, model, image, EXEMPT)
+    return dict(rootfs_sha256=image, driver_sha256=digest(Path("routes")), grader=implementation)
+
+
+def record_host_pins(root, spec, pins):
+    ensure(q.identity() == pins["grader"], "source changed during requalification")
+    if spec["host_pins"] == "pinned":
+        ensure(
+            all(spec["reference_settings"][k] == v for k, v in pins.items()), "host pin mismatch"
+        )
+    store(root / "host_pins.json", dict(host_pins=pins, source_revision=runtime.source_hash()))
+
+
+def requalify(root, spec, model):
+    """No model calls. Report (or, when pinned, check) the host-built schedule pins."""
+    runner = Runner(q.ROOT)
+    runner.benchmark_scope = True
+    with runner.lock():
+        pins = observe_host_pins(runner, model)
+    record_host_pins(root, spec, pins)
+
+
 def freeze(root, spec, model):
+    pre.require_pinned(spec)
     before = pre.provenance()
     root.mkdir(mode=0o700)
     phase3.gates(root)
     print("Regression gates passed", flush=True)
-    frozen = q.qualify(root, model)
+    frozen = q.qualify(root, model, EXEMPT)
     ensure(frozen == phase4.validate(root), "qualification")
     m = manifest(root, spec, q.load(root / "profile.json"), frozen)
     ensure(m["provenance"] == before, "revision changed during qualification")
@@ -364,7 +394,7 @@ def run(root, spec, model, pin):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["freeze", "run", "audit"])
+    parser.add_argument("action", choices=["requalify", "freeze", "run", "audit"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--pin")
     args = parser.parse_args()
@@ -379,9 +409,14 @@ def main() -> None:
 
     with (root.parent / ".m6.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == "freeze":
+        if args.action == "requalify":
+            root.mkdir(mode=0o700, exist_ok=True)
+            requalify(root, spec, model)
+            print(json.dumps(q.load(root / "host_pins.json"), indent=2))
+        elif args.action == "freeze":
             freeze(root, spec, model)
         else:
+            pre.require_pinned(spec)
             ensure(args.pin == digest(root / "launch.json"), "supply the frozen manifest hash")
             if args.action == "run":
                 signal.signal(signal.SIGINT, request_pause)

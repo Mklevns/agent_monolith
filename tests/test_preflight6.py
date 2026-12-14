@@ -99,3 +99,42 @@ class Preflight(unittest.TestCase):
             path.chmod(0o444)
             with self.assertRaises(ValueError):
                 p.check_manifest(path)
+
+
+HOST = dict(rootfs_sha256="a" * 64, driver_sha256="b" * 64, grader="c" * 64)
+
+
+class HostPins(unittest.TestCase):
+    def test_committed_schedule_is_pending_and_keeps_history(self):
+        spec = p.design()
+        self.assertEqual(spec["host_pins"], "pending")
+        self.assertTrue(all(spec["reference_settings"][k] is None for k in p.HOST_KEYS))
+        self.assertEqual(
+            spec["superseded_host_values"],
+            dict(
+                rootfs_sha256="9bb0b92b9baf6f9aa33bfb7ef595a20e7b327bc2d9aae190f0b22850cf416b50",
+                driver_sha256="60de057ca18ec5248b20ad333936354d1c9a21a5cd37a3d0a6a4a0fab747555f",
+                grader="5b11d643c747ae340a590f64ab88b00cacd3f67e6e9bce2ee2085115774b5637",
+            ),
+        )
+        with self.assertRaises(ValueError):
+            p.require_pinned(spec)
+
+    def test_pinning_changes_only_host_keys(self):
+        spec = p.design()
+        pinned = p.with_host_pins(spec, HOST)
+        p.validate(pinned)
+        p.require_pinned(pinned)
+        for key, value in spec["reference_settings"].items():
+            self.assertEqual(pinned["reference_settings"][key], HOST.get(key, value))
+        self.assertNotEqual(pinned["config_sha256"], spec["config_sha256"])
+        self.assertEqual(pinned["trials"], spec["trials"])
+
+    def test_bad_pins(self):
+        spec = p.design()
+        for pins in (dict(HOST, grader="x"), {"grader": "c" * 64}):
+            with self.assertRaises(ValueError):
+                p.with_host_pins(spec, pins)
+        spec["host_pins"] = "pinned"
+        with self.assertRaises(ValueError):
+            p.validate(spec)
