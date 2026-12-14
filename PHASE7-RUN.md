@@ -12,7 +12,7 @@ Phase 7 keeps every model, prompt, decoding and budget setting from the Phase 6 
 | `driver_sha256` | The `routes` binary built by `build.sh` from the current `routes.cpp` |
 | `grader` | `qualification.identity()` of the current source |
 
-The committed schedule leaves these values `pending` (null). `freeze`, `run` and `audit` refuse a pending schedule. The strict profile still checks every other setting against the parent baseline. Only `driver_sha256` is exempt, because the schedule pins it.
+Until requalify reports them, these values stay `pending` (null). They were pinned on 2026-12-14 from a requalify of commit 6b5b540, with the same values as Phase 6. `freeze`, `run` and `audit` refuse a pending schedule. The strict profile still checks every other setting against the parent baseline. Only `driver_sha256` is exempt, because the schedule pins it.
 
 ## Steps
 

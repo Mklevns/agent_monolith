@@ -8,16 +8,16 @@
   }
  },
  "config_sha256": {
-  "7A": "4be1eabe595483bb1bc97c88427d94000b465b1a9da7f7f59c3d2626cc473bca",
-  "7B": "bf1cd132eb69cb0f41212f4741ba45e54ed48b7e8ff52ba5f297b21a57099dcf"
+  "7A": "36caf318137f087a6bb20ad5295f8815533c5c2846e0707fcfa5fc50d8ba3f13",
+  "7B": "2bebe144a6ecd939f50edb73a74c19d67ed4336c4d04bb35562c18f01c423cb9"
  },
- "host_pins": "pending",
- "parent_schedule": "ecf84a5d4c4086098c3809b4d245994923d284ab105a432802ee205da73b0b26",
+ "host_pins": "pinned",
+ "parent_schedule": "301e8c354dfff423b7246504d59b1c513a7250ecaa12a4a0d0b9ed693ad6662b",
  "reference_settings": {
   "build": "b13237-e985837fb",
   "cache": "fresh process per attempt",
   "context": 32768,
-  "driver_sha256": null,
+  "driver_sha256": "415f745567d7e8084f84a06142b4410bcc31264890664ba941b7b4ad2ae47f46",
   "fixtures": "44b00a017b85445b6f6801844aee6fdebbbb6cf9aa43073f208712b96e9f3c7d",
   "flags": [
    "-c",
@@ -39,13 +39,13 @@
    "1,1"
   ],
   "generate": 2048,
-  "grader": null,
+  "grader": "df945ad1dbc0e09bb0faa65d1d5d4841024cd1ac5dd79ed54d6338dbdbf3b3df",
   "margin": 512,
   "max_requests": 30,
   "model": "qwen3-coder-30b-heretic-Q5_K_M.gguf",
   "model_sha256": "a90f21c70921458da108357979c21fbd076e5064de3e162476c308f379005424",
   "result_reserve": 1200,
-  "rootfs_sha256": null,
+  "rootfs_sha256": "887cf98c0c072db79729c84b2b47de7f5c48839a17505485ee9d781c05bf1b66",
   "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
   "schema_version": "1.0.0",
   "seconds": 1200,

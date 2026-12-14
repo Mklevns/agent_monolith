@@ -15,7 +15,7 @@ Use the Phase 5 single-slot 32,768-token profile, temperature 0, seed 42, up to 
 3. Requalify the frozen runtime and grade controls. Verify parity with the reference settings. Document and requalify any packaging or instrumentation differences before the first model call. Record a reproducible source revision before running. Use the dedicated phase6-release Git checkout. The parent project’s Git directory is read-only. Commit the complete runner, scorer, tests, guide and pinned schedule before qualification. A planning commit cannot serve as a launch freeze. From the clean checkout run `python3 preflight6.py` and save the returned provenance in the external launch manifest. Require the same commit, tree, archive hash and clean working tree before every attempt and at release. Tag that SHA only after M6-03.
 4. Persist a read-only launch manifest with exact source, arm configuration, schedule, model, template, image, fixtures, grader and executable hashes, server arguments and environment. Recheck before each launch. Block any mismatch. The schedule contains reference configuration digests only. Compute these as SHA-256 of compact sorted JSON for reference_settings merged with the arm's feature field. Hash the actual runtime separately.
 
-Schedule file SHA-256 · `ecf84a5d4c4086098c3809b4d245994923d284ab105a432802ee205da73b0b26` (host pins pending; see "Host pins" below)
+Schedule file SHA-256 · `301e8c354dfff423b7246504d59b1c513a7250ecaa12a4a0d0b9ed693ad6662b` (host pins recorded 2026-12-14 from requalify on 6b5b540; see "Host pins" below)
 
 ## M6-01 · Scoring
 
@@ -62,6 +62,8 @@ Use the SHA-256 printed by freeze for FROZEN_SHA256. The freeze step runs tests,
 ## Host pins
 
 **Requalified runtime, 2026-12-13.** Since the parent run, `routes.cpp`, the base rootfs pin and the grader sources have all changed. As step 3 above requires, the schedule now records the original parent values under `superseded_host_values` and leaves `rootfs_sha256`, `driver_sha256` and `grader` pending. Every other reference setting is unchanged. `freeze`, `run` and `audit` refuse a pending schedule. The strict profile still checks every other value against the parent baseline. Only `driver_sha256` is exempt, because the schedule now pins it.
+
+**Pinned, 2026-12-14.** `run6.py requalify` on the Fedora host, at commit 6b5b540, recorded `rootfs_sha256` 887cf98c…1b66, `driver_sha256` 415f7455…7f46 and `grader` df945ad1…b3df. The schedule now reads `pinned`. Step 3 below is the remaining check before M6-01.
 
 1. From the clean phase6-release checkout, after `bash build.sh`, run `python3 -B run6.py requalify /abs/evidence/p6-requal`. This makes no model calls. It builds the benchmark image, checks the strict profile and writes `host_pins.json`.
 2. Run `python3 -B preflight6.py --write --host-pins /abs/evidence/p6-requal/host_pins.json`. Set `PIN` in `agent_harness/benchmarks/preflight6.py` and the schedule hash above to the value it prints, then commit. Phase 7 builds on this schedule, so run `python3 -B preflight7.py --write --host-pins /abs/evidence/p7-requal/host_pins.json` (or omit `--host-pins` to keep Phase 7 pending) afterwards and update its `PIN` as well.
