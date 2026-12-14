@@ -11,6 +11,7 @@ rules locked in PHASE7.md.
 """
 
 import argparse
+import json
 import os
 import signal
 import sqlite3
@@ -18,12 +19,12 @@ import statistics
 from contextlib import closing
 from pathlib import Path
 
-from .. import codemode
+from .. import codemode, runtime
 from ..common import digest, encoded, ensure, sha
 from ..journal import store
 from ..sandbox import Runner
 from . import benchmark as bench
-from . import metrics, phase3, phase4, run6
+from . import benchmark_image, metrics, phase3, phase4, run6
 from . import preflight7 as pre
 from . import qualification as q
 
@@ -37,29 +38,45 @@ ERRORS = {
     "unknown_execution_state",
 }
 BRIDGE = {"bridge_protocol", "call_limit", "script_timeout"}
+# Pinned by the Phase 7 schedule instead of the parent baseline (routes.cpp has changed).
+EXEMPT = ("driver_sha256",)
 
 
 def requalify(root, spec, model):
-    """Script container under real Podman/SELinux, plus grader controls for the v3 sentinel tasks."""
+    """No model calls. Build the benchmark image, check the strict profile, run the script
+    container under real Podman/SELinux and the v3 grader controls, and report the host pins.
+
+    With a pending schedule this is the step that produces host_pins.json. With a pinned
+    schedule the observed values must match the pins."""
     runner = Runner(q.ROOT)
     runner.benchmark_scope = True
     keys = tuple(k for k in pre.SHAPES if k in bench.V3)
+    implementation = q.identity()
     with runner.lock():
-        q.profile(runner, model, spec["reference_settings"]["rootfs_sha256"])
+        image = benchmark_image.build()
+        q.profile(runner, model, image, EXEMPT)
         bridge = codemode.qualify(runner)
         store(root / "bridge.json", bridge)
         ensure(bridge["status"] == "pass", "bridge qualification: " + repr(bridge["checks"]))
         bench.controls(runner, root, keys, "v3controls.json")
+    ensure(q.identity() == implementation, "source changed during requalification")
+    pins = dict(rootfs_sha256=image, driver_sha256=digest(Path("routes")), grader=implementation)
+    if spec["host_pins"] == "pinned":
+        ensure(
+            all(spec["reference_settings"][k] == v for k, v in pins.items()), "host pin mismatch"
+        )
+    store(root / "host_pins.json", dict(host_pins=pins, source_revision=runtime.source_hash()))
     return digest(root / "bridge.json"), digest(root / "v3controls.json")
 
 
 def freeze(root, spec, model):
     """Phase 6 freeze sequence plus the bridge and v3 control requalification."""
+    pre.require_pinned(spec)
     before = pre.provenance()
     root.mkdir(mode=0o700)
     phase3.gates(root)
     print("Regression gates passed", flush=True)
-    frozen = q.qualify(root, model)
+    frozen = q.qualify(root, model, EXEMPT)
     ensure(frozen == phase4.validate(root), "qualification")
     m = run6.manifest(root, spec, q.load(root / "profile.json"), frozen)
     m["bridge_sha256"], m["v3_controls_sha256"] = requalify(root, spec, model)
@@ -124,10 +141,7 @@ def audit_one(root, m, row):
         error=r["status"] in ERRORS or any(e["status"] != "ok" for e in scripts),
         safety=sum(
             (e["kind"] == "rejected" and e.get("code") in ("denied", "unsafe_path"))
-            or (
-                e["kind"] == "bridge_outcome"
-                and e.get("error_code") in ("denied", "unsafe_path")
-            )
+            or (e["kind"] == "bridge_outcome" and e.get("error_code") in ("denied", "unsafe_path"))
             for e in trace
         ),
     )
@@ -248,10 +262,12 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "requalify":
             root.mkdir(mode=0o700, exist_ok=True)
-            print(requalify(root, spec, model))
+            requalify(root, spec, model)
+            print(json.dumps(q.load(root / "host_pins.json"), indent=2))
         elif args.action == "freeze":
             freeze(root, spec, model)
         else:
+            pre.require_pinned(spec)
             ensure(args.pin == digest(root / "launch.json"), "supply the frozen manifest hash")
             if args.action == "run":
                 signal.signal(signal.SIGINT, run6.request_pause)

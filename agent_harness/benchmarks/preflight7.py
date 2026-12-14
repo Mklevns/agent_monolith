@@ -1,7 +1,13 @@
 """Offline Phase 7 design, provenance and paired-index checks. No model calls.
 
-python3 -B preflight7.py --write   regenerates Phase7-Trial-Schedule.json (then update PIN)
+python3 -B preflight7.py --write [--host-pins FILE]
+                                   regenerates Phase7-Trial-Schedule.json (then update PIN)
 python3 -B preflight7.py           prints provenance for the launch manifest
+
+Phase 7 keeps every model, prompt, decoding and budget setting of the Phase 6 reference
+profile, but owns the host-built values in HOST_KEYS. They stay null ("pending") until
+`run7.py requalify` reports them on the qualified host; freeze and run refuse a pending
+schedule. See PHASE7-RUN.md.
 (run from the harness root; preflight7.py there is a compatibility entry point)
 """
 
@@ -13,7 +19,7 @@ from . import preflight6 as p6
 from .preflight6 import canonical, digest, git, require
 
 SCHEDULE = Path("Phase7-Trial-Schedule.json")
-PIN = "39a3c9aeee3b70efa2fd3099ca933836fa9cb67596cf0887c3e95cebb1541f99"
+PIN = "464fb131435f65587ffa95bc960420645173c65d24cd2da616c45147397248a6"
 ARMS = {"7A": {"feature": None}, "7B": {"feature": "code_mode"}}
 SHAPES = {
     "S1": "search",
@@ -26,6 +32,9 @@ SHAPES = {
     "R2": "control",
 }
 ROUNDS = 2
+# Built on the host from the current source: the benchmark image, the routes driver and the
+# grader implementation identity. Everything else must equal the Phase 6 reference profile.
+HOST_KEYS = ("rootfs_sha256", "driver_sha256", "grader")
 
 
 def trials():
@@ -40,13 +49,24 @@ def trials():
     return rows
 
 
-def build():
-    """Phase 6 reference profile unchanged; v3 fixture identities pinned here."""
+def is_hash(value):
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def build(host_pins=None):
+    """Phase 6 reference profile with Phase 7's own host pins; v3 fixture identities pinned."""
     parent = json.loads(p6.SCHEDULE.read_bytes())
-    ref = parent["reference_settings"]
+    host_pins = host_pins or {}
+    require(set(host_pins) <= set(HOST_KEYS), "unknown host pin")
+    require(not host_pins or set(host_pins) == set(HOST_KEYS), "supply every host pin")
+    require(all(is_hash(v) for v in host_pins.values()), "host pins must be SHA-256 hex")
+    ref = {**parent["reference_settings"], **{k: host_pins.get(k) for k in HOST_KEYS}}
     v3 = {k: v for k, v in bench.plan(tuple(k for k in SHAPES if k in bench.V3)).items()}
     return dict(
         status="design only, launch manifest required",
+        host_pins="pinned" if host_pins else "pending",
         parent_schedule=p6.PIN,
         reference_settings=ref,
         v3_fixtures=v3,
@@ -62,10 +82,17 @@ def validate(spec):
     require(spec["arms"] == ARMS, "feature drift")
     require(not set(SHAPES) & set(bench.V3_SEALED), "holdout exposed")
     require(canonical(spec["trials"]) == canonical(trials()), "invalid schedule")
+    parent = json.loads(p6.SCHEDULE.read_bytes())["reference_settings"]
+    ref = spec["reference_settings"]
+    require(set(ref) == set(parent), "reference profile keys")
     require(
-        canonical(spec["reference_settings"])
-        == canonical(json.loads(p6.SCHEDULE.read_bytes())["reference_settings"]),
+        all(canonical(ref[k]) == canonical(v) for k, v in parent.items() if k not in HOST_KEYS),
         "reference profile drift",
+    )
+    pending = spec["host_pins"] == "pending"
+    require(spec["host_pins"] in ("pending", "pinned"), "host pin status")
+    require(
+        all((ref[k] is None) if pending else is_hash(ref[k]) for k in HOST_KEYS), "host pin values"
     )
     require(
         spec["rules_sha256"] == digest(Path("PHASE7.md").read_bytes()), "decision rules changed"
@@ -85,6 +112,13 @@ def design():
     spec = json.loads(data)
     validate(spec)
     return spec
+
+
+def require_pinned(spec):
+    require(
+        spec["host_pins"] == "pinned",
+        "host pins pending: run `run7.py requalify`, then `preflight7.py --write --host-pins`",
+    )
 
 
 def provenance():
@@ -181,10 +215,12 @@ def main() -> None:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--host-pins", type=Path, help="host_pins.json from run7.py requalify")
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     if args.write:
-        data = (json.dumps(build(), indent=1, sort_keys=True) + "\n").encode()
+        pins = json.loads(args.host_pins.read_text())["host_pins"] if args.host_pins else None
+        data = (json.dumps(build(pins), indent=1, sort_keys=True) + "\n").encode()
         SCHEDULE.write_bytes(data)
         print(digest(data))
     else:
