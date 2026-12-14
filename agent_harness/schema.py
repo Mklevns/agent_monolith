@@ -88,6 +88,23 @@ def decode(raw):
         raise Reject("invalid_json", "Supply one complete JSON object.") from None
 
 
+WORKSPACE = "/work"
+
+
+def workspace_relative(path: str) -> str:
+    """Read a path the way the shell in the sandbox would: /work is the workspace root.
+
+    Models often send /work/src/a.py or ./src/a.py. Both mean src/a.py. Anything else
+    is returned unchanged for the usual checks."""
+    if path.startswith("log://"):
+        return path
+    if path == WORKSPACE or path.startswith(WORKSPACE + "/"):
+        path = path[len(WORKSPACE) :].lstrip("/")
+    while path.startswith("./"):
+        path = path[2:].lstrip("/")
+    return path
+
+
 def nearest(path: str, allowed: Collection[str], limit: int = 8) -> str:
     """Name the approved path the model probably meant, or list the approved paths."""
     base = path.rstrip("/").rsplit("/", 1)[-1]
@@ -167,7 +184,7 @@ def parse(raw, seen, allowed, *, notes=False, specs=SPECS, scratch=None):
         if not args[field].strip():
             raise Reject("empty_command", "Supply " + field + ".")
     else:
-        path = args["path"]
+        path = args["path"] = workspace_relative(args["path"])
         if notes and path == ".agent_notes.md":
             pass
         elif name == "read_file" and path.startswith("log://"):
