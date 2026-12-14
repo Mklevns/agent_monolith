@@ -174,7 +174,10 @@ def classify(response, seen, allowed, notes=False, specs=SPECS, scratch=None):
     return None, (raw, msg, *parse(raw, seen, allowed, notes=notes, specs=specs, scratch=scratch))
 
 
-FALLBACK_TEMPERATURE, MAX_FALLBACKS, CALM_AFTER = 0.4, 2, 3
+# The temperature fallback is off by default. On the development tasks it turned five
+# verified attempts into not-clean ones and added none (eval of 2026-12-14). It stays
+# available for testing: config loop_breaker {"max_fallbacks": 2}.
+FALLBACK_TEMPERATURE, MAX_FALLBACKS, CALM_AFTER = 0.4, 0, 3
 
 
 class LoopBreaker:
@@ -182,10 +185,10 @@ class LoopBreaker:
 
     Stage 1 (state mutation, temperature 0): the repeated call is not run again. Its tool
     result is a notice plus the earlier result, so the context changes deterministically.
-    Stage 2 (bounded fallback): if the next repeat comes while the breaker is still armed,
-    that reply is discarded and the same request is regenerated at FALLBACK_TEMPERATURE
-    with seed base + fallback index. At most MAX_FALLBACKS per attempt.
-    Stage 3: a further repeat ends generation as a safe stop.
+    Stage 2 (bounded fallback, off unless max_fallbacks is set): if the next repeat comes
+    while the breaker is still armed, that reply is discarded and the same request is
+    regenerated at FALLBACK_TEMPERATURE with seed base + fallback index.
+    Stage 3: a repeat while armed, with no fallback left, ends generation as a safe stop.
 
     A call counts as a repeat while the tree and scratch files are unchanged. Running a
     different shell command forgets other shell results, because it may have changed
