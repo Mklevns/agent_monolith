@@ -83,6 +83,50 @@ class Correctness(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "link"):
                 inside.collect(set())
 
+    def test_nested_skipped_entries_checked_before_pruning(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("src").mkdir()
+            Path("target").mkdir()
+            Path("target/artifact").touch()
+            for name in sorted(inside.SKIP):
+                path = Path("src", name)
+                for kind in ("dangling", "hardlink", "fifo"):
+                    with self.subTest(name=name, kind=kind):
+                        if kind == "dangling":
+                            path.symlink_to("missing")
+                        elif kind == "hardlink":
+                            os.link("target/artifact", path)
+                        else:
+                            os.mkfifo(path)
+                        with self.assertRaisesRegex(ValueError, "link or special file"):
+                            inside.collect(set())
+                        path.unlink()
+
+    def test_late_stream_retains_prefix_and_suffix(self):
+        for first in (1, 2):
+            for late_size in (2049, 4096, 4097, 80000):
+                with self.subTest(first=first, late_size=late_size):
+                    cap = Capture(Logs(per_call=sandbox.LOG_LIMIT))
+                    early = b"early" + b"a" * 80000 + b"done"
+                    late = b"late" + b"b" * (late_size - 8) + b"fail"
+                    for kind, body in ((first, early), (3 - first, late)):
+                        for pos in range(0, len(body), 1001):
+                            chunk = body[pos : pos + 1001]
+                            frame = struct.pack(">BI", kind, len(chunk)) + chunk
+                            cap.feed(frame[:3])
+                            cap.feed(frame[3:])
+                    stdout, stderr, omitted = sandbox.bounded_streams(cap)
+                    streams = (stdout, stderr)
+                    self.assertEqual(len(stdout) + len(stderr), sandbox.LOG_LIMIT)
+                    self.assertEqual(omitted, len(early) + late_size - sandbox.LOG_LIMIT)
+                    self.assertTrue(streams[first - 1].startswith(b"early"))
+                    self.assertTrue(streams[first - 1].endswith(b"done"))
+                    recovered = streams[2 - first]
+                    if late_size <= 4096:
+                        self.assertEqual(recovered, late)
+                    else:
+                        self.assertEqual(recovered, late[:2043] + b"\n...\n" + late[-2048:])
+
     def test_verification_preserves_head_and_tail(self):
         capture = Capture(Logs(per_call=sandbox.LOG_LIMIT))
         head = b"START\n" + b"a" * 80000 + b"\nFAILED test_tail_marker\n"

@@ -116,27 +116,19 @@ def bounded(
 
 def bounded_streams(capture: Capture) -> tuple[bytes, bytes, int]:
     """Preserve head and tail for truncated verification streams within the total cap."""
-    alloc = [len(stream) for stream in capture.streams]
-    for idx in (0, 1):
-        other = 1 - idx
-        shortfall = len(capture.stream_tails[idx]) - alloc[idx]
-        if shortfall > 0:
-            give = min(shortfall, max(0, alloc[other] - 4096))
-            alloc[other] -= give
-            alloc[idx] += give
+    marker = b"\n...\n"
     out: list[bytes] = []
-    for idx in (0, 1):
-        stream, tail, total = capture.streams[idx], capture.stream_tails[idx], capture.totals[idx]
-        keep = alloc[idx]
-        if keep >= total and len(stream) >= total:
-            out.append(bytes(stream[:total]))
-        elif len(stream) > 0 and tail and keep >= len(tail) + 5:
-            head_len = min(len(stream), keep - len(tail) - 5)
-            out.append(bytes(stream[:head_len]) + b"\n...\n" + bytes(tail))
-        elif tail and keep > 0:
-            out.append(bytes(tail[-keep:]))
+    for stream, tail, total in zip(capture.streams, capture.stream_tails, capture.totals):
+        keep = len(stream)
+        if keep == total or not tail or not keep:
+            out.append(bytes(stream))
+        elif keep > len(tail) + len(marker):
+            head_len = keep - len(tail) - len(marker)
+            out.append(bytes(stream[:head_len]) + marker + bytes(tail))
         else:
-            out.append(bytes(stream[:keep]))
+            # Very small quotas may only have space for the final diagnostic.
+            suffix = bytes(tail[-keep:])
+            out.append(bytes(stream[:keep - len(suffix)]) + suffix)
     omitted = sum(capture.totals) - len(out[0]) - len(out[1])
     return out[0], out[1], omitted
 

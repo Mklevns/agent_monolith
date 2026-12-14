@@ -104,6 +104,25 @@ def acceptance(runner, out, report):
     r, _ = runner.run({}, set(), PY + ["import os;os.write(1,b'x'*1048576)"])
     ensure(r["code"] == 0 and r["omitted"] == 1048576 - LOG_LIMIT, "log quota")
     r, _ = runner.run(
+        {},
+        set(),
+        PY + [
+            "import os; os.write(1,b'OUT'+b'x'*1048570+b'END'); "
+            "os.write(2,b'ERR'+b'y'*8192+b'END')"
+        ],
+    )
+    ensure(r["code"] == 0 and r["omitted"] == 1048576 + 8198 - LOG_LIMIT, "mixed log quota")
+    ensure(
+        r["stdout"].startswith("OUT") and r["stderr"].startswith("ERR")
+        and all(r[key].endswith("END") for key in ("stdout", "stderr")),
+        "missing verification diagnostics",
+    )
+    for entry, target in (("build", "."), (".agent_notes.md", "/opt/inside.py")):
+        r, tree = runner.run(
+            {}, set(), PY + [f"import os; os.symlink({target!r}, {entry!r})"]
+        )
+        ensure(r["code"] == 0 and tree is None, "collector accepted linked output")
+    r, _ = runner.run(
         {}, set(), ["/usr/bin/bash", "-c", "sleep 20 & echo started; wait"], timeout=2
     )
     ensure(

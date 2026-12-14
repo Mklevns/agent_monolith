@@ -181,6 +181,8 @@ class Capture:
         self.logs = logs
         self.left = min(logs.remaining, logs.per_call)
         self.tail_limit = tail_limit
+        # A late stream may reclaim space for its own prefix and suffix.
+        self.stream_reserve = min(self.left // 2, 2 * tail_limit)
         self.buffer = bytearray()
         self.exit = None
         self.streams = [bytearray(), bytearray()]
@@ -218,8 +220,15 @@ class Capture:
                 continue
             self.totals[kind - 1] += size
             keep = min(size, self.left)
-            self.streams[kind - 1].extend(data[:keep])
+            stream = self.streams[kind - 1]
             self.left -= keep
+            if keep < size and len(stream) + keep < self.stream_reserve:
+                # The shared quota is full. Since the reserve is at most half
+                # the quota, the other stream can always spare these bytes.
+                borrow = min(size - keep, self.stream_reserve - len(stream) - keep)
+                del self.streams[2 - kind][-borrow:]
+                keep += borrow
+            stream.extend(data[:keep])
             if self.tail_limit > 0:
                 stream_tail = self.stream_tails[kind - 1]
                 stream_tail.extend(data[-self.tail_limit :])

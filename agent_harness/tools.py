@@ -234,7 +234,7 @@ class Session:
                 raise Reject("invalid_tree", "Check path conflicts, size and file type.") from None
             if row["status"] == "noop":
                 return row, self._tree
-        capture = Capture(self.logs) if shell else None
+        capture = Capture(self.logs, tail_limit=0) if shell else None
         execution, after = invoke(
             self.runner,
             self._tree,
