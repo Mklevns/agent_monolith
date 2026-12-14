@@ -56,12 +56,16 @@ def execute(args: argparse.Namespace, root: Path) -> Record:
     if progress:
         print("Evidence", root, file=sys.stderr, flush=True)
     revision = source_hash()
-    models = [args.model] if args.model else list(Path(".").glob("*.gguf"))
-    ensure(len(models) == 1 and models[0].is_file(), "select a single GGUF with --model")
-    model = models[0].resolve()
+    options = production_options(args)
+    if options.get("endpoint"):
+        model = args.model
+    else:
+        models = [args.model] if args.model else list(Path(".").glob("*.gguf"))
+        ensure(len(models) == 1 and models[0].is_file(), "select a single GGUF with --model")
+        model = models[0].resolve()
     runner = Runner(Path(".m1-cache"))
     with runner.lock():
-        profile = preflight(runner, model, production=production_options(args))
+        profile = preflight(runner, model, production=options)
         ensure(profile["source_revision"] == revision, "source changed since startup")
         config = dict(
             production_profile(runner, profile),
@@ -133,6 +137,7 @@ def configure(parser: argparse.ArgumentParser, action: str) -> None:
                 default=default,
                 help=f"{low} to {high} (default {default})",
             )
+        parser.add_argument("--endpoint", help="trusted single-slot loopback llama-server URL")
         parser.add_argument("--model", type=Path)
         parser.add_argument("--rebuild-image", action="store_true")
         parser.add_argument("--share-check", action="store_true")

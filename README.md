@@ -72,7 +72,7 @@ agent-harness phase3 --self-test
 
 ## Run a task
 
-Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot driver with a 32,768-token context. Without a rootfs pin, production checks the cached archive against the installed helpers and rebuilds it when either helper changes. The first check can read the tar directly. Later checks use the archive and helper hashes in `.m1-cache/phase2.helpers.json`. A rootfs pin or strict benchmark run rejects a mismatched cached image without replacing it. Rerun Phase 2 after system package updates or to requalify a changed helper.
+Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot backend with the requested context. Without a rootfs pin, production checks the cached archive against the installed helpers and rebuilds it when either helper changes. The first check can read the tar directly. Later checks use the archive and helper hashes in `.m1-cache/phase2.helpers.json`. A rootfs pin or strict benchmark run rejects a mismatched cached image without replacing it. Rerun Phase 2 after system package updates or to requalify a changed helper.
 
 | Production option | Behavior |
 |---|---|
@@ -213,3 +213,7 @@ agent-harness apply "$ATTEMPT" --repo "$REPO"
 Use `agent-harness rebuild-image [--state-dir DIR] [--json]` after host toolchain upgrades, or add `--rebuild-image` to a run. A mismatched rootfs pin leaves the previous archive intact. Progress goes to stderr on terminals. Override with `--verbose` or `--quiet`. Only use `--share-check` with a check command safe to reveal to the model. Independent verification still runs separately.
 
 Production budgets default to `--ctx 32768 --max-requests 30 --timeout 1200 --max-tokens 2048 --threads 8`. Run `agent-harness run --help` for ranges. The context must accommodate generation, tool results and framing. Strict suites retain their fixed budgets.
+
+### Warm inference
+
+Use `--endpoint http://127.0.0.1:8080` for a trusted, already running single-slot llama-server with the chat input-token route and a context at least as large as `--ctx`. This sends selected content and prompts to that process. The harness checks health, slot count, context, template and token counts. It leaves the server running and cannot guarantee a fresh KV cache. Optional `--model` checks only the reported filename. File-based driver and model pins are rejected. Use the process driver when those pins are required. Set GPU selection and threads on the server itself. No proxy or redirect is used.
