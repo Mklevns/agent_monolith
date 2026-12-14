@@ -2,11 +2,11 @@
 
 `agent-harness` is a local coding agent that produces a reviewable Git patch from a clean checkout. Python controls the session, tracks confirmed snapshots and checks the exported patch. The source checkout stays untouched.
 
-Normal runs start `./routes`, a driver linked to the pinned llama.cpp server handlers. It communicates over stdin and stdout and uses one inference slot. Only the optional `live` diagnostic connects to an existing HTTP server at `127.0.0.1:8080`.
+Normal runs start a local `routes` driver linked to llama.cpp server handlers. It communicates over stdin and stdout and uses one inference slot. Only the optional `live` diagnostic connects to an existing HTTP server at `127.0.0.1:8080`.
 
 ## Install from source
 
-Use the public main branch. Run the commands below from the harness root, including after installing the CLI. The Python package does not bundle the driver, fixtures or model weights.
+Use the public main branch. Run the build and benchmark commands from the harness root. For a non-editable install, use `python3 -m pip install .`. The Python package includes the campaign modules and smoke fixtures. The driver, historical fixture archives and model weights are separate.
 
 ```bash
 git clone --branch main https://github.com/Mklevns/agent_monolith.git
@@ -25,11 +25,36 @@ agent-harness phase4 plan
 agent-harness phase5 plan
 ```
 
-## Prepare the qualified host
+## Runtime and development
 
-The production profile checks for two visible NVIDIA GPUs with at least 13,200 MiB free each, the pinned GGUF and a matching sandbox image. The reference host runs Fedora 45 with rootless Podman, enforcing SELinux, seccomp and cgroups v2. The offline image builder uses the host Python, Rust and GCC toolchains and Fedora library paths.
+The installed `agent-harness` command and `python3 -m agent_harness` both call `agent_harness.cli.main`. The production commands load the runtime without importing the campaign package.
 
-Set `LLAMA_ROOT` to a CUDA-enabled llama.cpp checkout at `e985837fb173deda811150be0f003d585c950504` with shared libraries in `build/bin`. Set `MODEL` to the GGUF matching the SHA-256 in `agent_harness/phase3.py`. Leave both GPUs free.
+| Module | Responsibility |
+|---|---|
+| `cli`, `runtime` | Parse production commands, qualify the selected model, run an attempt and recover saved work |
+| `agent`, `tools`, `sandbox`, `journal` | Control the agent loop, validate tool requests, run isolated commands and record confirmed snapshots |
+| `common`, `schema`, `prompt` | Share evidence encoding, hashes, validation, tool contracts and chat framing |
+| `benchmarks` | Run diagnostics, pinned suites, experiments and release audits |
+
+Python callers of historical modules should use the new package paths, for example `from agent_harness.benchmarks import phase3`. The original top-level scripts `audit_phase5.py`, `preflight6.py` and `run6.py` still launch their campaign commands. For replay from another archive location, set `AGENT_HARNESS_M4_RUN` to the run directory and `AGENT_HARNESS_M4_DIAGNOSTIC` to the diagnostic JSON file.
+
+Install development tools in the virtual environment and run these checks from the repository root.
+
+```bash
+python3 -m pip install -e '.[dev]'
+ruff check
+ruff format --check
+python3 -m mypy
+python3 -m agent_harness phase3 --self-test
+```
+
+The image builder copies `inside.py` and `tool_helper.py` byte for byte. Ruff formatting skips those two files and mypy uses limited checks for them to preserve the pinned image. Changes to either helper require rebuilding and requalifying the sandbox.
+
+## Prepare the benchmark host
+
+The strict benchmark profile checks for two visible NVIDIA GPUs with at least 13,200 MiB free each, the pinned GGUF and a matching sandbox image. The reference host runs Fedora 45 with rootless Podman, enforcing SELinux, seccomp and cgroups v2. The offline image builder uses the host Python, Rust and GCC toolchains and discovers their library paths.
+
+Set `LLAMA_ROOT` to a CUDA-enabled llama.cpp checkout at `e985837fb173deda811150be0f003d585c950504` with shared libraries in `build/bin`. Set `MODEL` to the GGUF matching the SHA-256 in `agent_harness/benchmarks/pins.py`. Leave both GPUs free.
 
 ```bash
 umask 077
@@ -47,11 +72,22 @@ agent-harness phase3 --self-test
 
 ## Run a task
 
+Production `run` works from a trusted writable directory outside the target checkout. It stores the image cache in `.m1-cache` and run evidence in `evidence/M3` there. It still requires rootless Podman, enforcing SELinux, seccomp, cgroups v2, and a compatible single-slot driver with a 32,768-token context. Rerun Phase 2 to refresh a cached image after updating system packages or helpers.
+
+| Production option | Behavior |
+|---|---|
+| `--routes PATH` | Select a trusted local executable outside the target checkout. Defaults to `./routes`. |
+| `--gpus 0` or `--gpus 0,1` | Set CUDA visibility for the driver. Multiple selected devices get an equal layer split. Omit to inherit visibility and use driver defaults. |
+| `--pins PATH` | Require an exact match for each supplied field in a nonempty JSON object. Omit to record observed values without enforcing benchmark pins. |
+
+Pin files accept lowercase SHA-256 hex strings for `rootfs_sha256`, `model_sha256`, `template_sha256`, `schema_sha256` and `driver_sha256`, a `build` string and a positive integer `empty_tokens`. For example, `{"build":"b13237-e985837fb","empty_tokens":734}` pins only the build and prompt overhead. Check the attempt manifest for observed values. Benchmark commands retain their own fixed pins and dual-GPU checks.
+
 Choose a separate, clean SHA-1 Git checkout with a regular `.git` directory and no untracked files. This example assumes the checkout contains `pagination.py` and a standard-library unittest module named `test_pagination.py`.
 
 ```bash
 REPO="/absolute/path/to/clean/repo"
 agent-harness run \
+  --routes "$PWD/routes" \
   --model "$MODEL" \
   --repo "$REPO" \
   --commit "$(git -C "$REPO" rev-parse --verify HEAD)" \

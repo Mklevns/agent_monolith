@@ -1,0 +1,248 @@
+"""Model qualification, lifecycle and single-attempt execution."""
+
+import json
+import re
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .agent import (
+    CTX,
+    GENERATE,
+    MARGIN,
+    MAX_REQUESTS,
+    RESULT,
+    SECONDS,
+    Deadline,
+    attempt,
+    report_for,
+    wall_timer,
+)
+from .common import MODEL_FAILURE, Record, digest, encoded, ensure, sha
+from .doctor import gpu_memory
+from .driver import flags_for, launch
+from .image import build
+from .journal import recover, store
+from .prompt import SYSTEM, request, user
+from .schema import TOOLS, VERSION, decode
+from .snapshot import manifest
+
+
+def source_hash() -> str:
+    package = Path(__file__).resolve().parent
+    files = {
+        "agent_harness/" + p.relative_to(package).as_posix(): digest(p)
+        for p in sorted(package.rglob("*.py"))
+    }
+    for name in ("routes.cpp", "build.sh"):
+        if (package.parent / name).is_file():
+            files[name] = digest(package.parent / name)
+    return sha(encoded(files))
+
+
+def load_pins(path: Path | None) -> Record:
+    if path is None:
+        return {}
+    pins = decode(path.read_text(encoding="utf-8"))
+    ensure(type(pins) is dict and pins, "expected nonempty JSON pin object")
+    for key, value in pins.items():
+        if key == "build":
+            valid = isinstance(value, str) and bool(value.strip())
+        elif key == "empty_tokens":
+            valid = type(value) is int and value > 0
+        else:
+            valid = (
+                (
+                    key
+                    in {
+                        "driver_sha256",
+                        "rootfs_sha256",
+                        "model_sha256",
+                        "schema_sha256",
+                        "template_sha256",
+                    }
+                )
+                and isinstance(value, str)
+                and re.fullmatch("[0-9a-f]{64}", value) is not None
+            )
+        ensure(valid, "unknown or invalid pin: " + key)
+    return pins
+
+
+def check_pins(actual: Record, pins: Record) -> None:
+    for key, value in pins.items():
+        ensure(actual.get(key) == value, "pin mismatch: " + key)
+
+
+def production_options(args):
+    devices = getattr(args, "gpus", None)
+    ids = [] if devices is None else devices.split(",")
+    if devices is not None:
+        ensure(
+            all(re.fullmatch("0|[1-9][0-9]*", i) for i in ids) and len(set(ids)) == len(ids),
+            "--gpus requires distinct comma-separated CUDA indices",
+        )
+    routes = getattr(args, "routes", Path("routes")).resolve()
+    ensure(
+        not routes.is_relative_to(args.repo.resolve()),
+        "use a trusted driver outside the target checkout",
+    )
+    return dict(
+        routes=str(routes),
+        devices=devices,
+        split=len(ids),
+        pins=load_pins(getattr(args, "pins", None)),
+    )
+
+
+def file_identity(path):
+    st = path.stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def preflight(runner, model, *, benchmark_image=None, production=None):
+    options: Record
+    strict = production is None
+    if strict:
+        from .benchmarks.pins import PIN, qualify
+
+        options = dict(routes="routes", split=2, devices=None, pins=PIN)
+    else:
+        ensure(benchmark_image is None, "benchmark image requires strict qualification")
+        options = production
+    routes = Path(options["routes"])
+    schema = (json.dumps(TOOLS, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
+    actual: Record = dict(schema_sha256=sha(schema), driver_sha256=digest(routes))
+    archive = runner.state / "phase2.tar"
+    if not archive.exists():
+        build(archive)
+    actual["rootfs_sha256"] = digest(archive)
+    identity = file_identity(model)
+    actual["model_sha256"] = digest(model)
+    ensure(identity == file_identity(model), "model changed during hashing")
+    pins = options["pins"]
+    check_pins(actual, {k: v for k, v in pins.items() if k in actual})
+    if benchmark_image is not None:
+        archive, expected = benchmark_image
+        ensure(digest(archive) == expected, "M4 archive mismatch")
+    image = runner.prepare(archive)
+    if strict:
+        actual.update(qualify(gpu_memory()))
+    else:
+        actual.update(production=options)
+    return dict(
+        **actual,
+        model_identity=identity,
+        source_revision=source_hash(),
+        image_id=image,
+        system_sha256=sha(SYSTEM.encode()),
+        schema_version=VERSION,
+        context=CTX,
+        slots=1,
+        seed=42,
+        temperature=0,
+        cache="fresh process per attempt",
+        max_requests=MAX_REQUESTS,
+        seconds=SECONDS,
+        generate=GENERATE,
+        margin=MARGIN,
+        result_reserve=RESULT,
+        model=model.name,
+        flags=flags_for(model, CTX, True, routes=routes, split=options["split"])[1:],
+    )
+
+
+@contextmanager
+def fresh_model(root, tag, model, deadline, profile):
+    options = profile.get("production")
+    routes = Path(options["routes"]) if options else Path("routes")
+    ensure(
+        source_hash() == profile["source_revision"] and digest(routes) == profile["driver_sha256"],
+        "harness changed during suite",
+    )
+    ensure(file_identity(model) == profile["model_identity"], "model changed during suite")
+    if not options:
+        before = gpu_memory()
+    with launch(
+        root,
+        tag,
+        model,
+        CTX,
+        True,
+        routes=routes,
+        deadline=deadline,
+        split=options["split"] if options else 2,
+        devices=options["devices"] if options else None,
+    ) as driver:
+        with wall_timer(deadline - time.monotonic()):
+            props = driver("props", {})
+            ensure(driver.flags == profile["flags"], "launch flags changed")
+            ensure(
+                props["total_slots"] == 1 and props["default_generation_settings"]["n_ctx"] == CTX,
+                "wrong slot configuration",
+            )
+            ensure(Path(props["model_path"]).resolve() == model.resolve(), "wrong loaded model")
+            empty = driver("count", request([user("")], GENERATE))["input_tokens"]
+            ensure(type(empty) is int and 0 < empty < CTX, "invalid prompt overhead")
+            observed = dict(
+                template_sha256=sha(props["chat_template"].encode()),
+                build=props.get("build_info"),
+                empty_tokens=empty,
+            )
+            if options:
+                profile.update(observed)
+                check_pins(profile, options["pins"])
+            else:
+                from .benchmarks.pins import verify_load
+
+                check_pins(observed, {key: profile[key] for key in ("template_sha256", "build")})
+                verify_load(before, gpu_memory(), empty)
+        yield driver
+    log = (root / (tag + ".log")).read_text(errors="replace")
+    ensure(not MODEL_FAILURE.search(log), "possible truncation, OOM or context shift")
+
+
+def one(root, tag, runner, model, base, task, config, **options):
+    config = dict(config, initial=manifest(base), require_teardown=True)
+    out = root / tag
+    start = time.monotonic()
+    deadline = start + SECONDS
+    report = report_for(out)
+    try:
+        with fresh_model(root, tag, model, deadline, config) as driver:
+            loaded = time.monotonic() - start
+            report = attempt(out, runner, driver, base, task, config, deadline=deadline, **options)
+            report["timing_s"]["model_load"] = loaded
+    except (KeyboardInterrupt, Deadline, Exception) as exc:
+        status = "infrastructure_error"
+        if isinstance(exc, KeyboardInterrupt):
+            status = "interrupted"
+        if isinstance(exc, Deadline):
+            status = "budget_exhausted"
+        if (out / "events.jsonl").exists():
+            try:
+                saved = recover(out)
+                if saved["status"] == "unknown_execution_state":
+                    status = saved["status"]
+                report.update(saved)
+            except Exception:
+                status = "infrastructure_error"
+        report.update(status=status, stop_reason=f"{type(exc).__name__}: {str(exc)[:400]}")
+    out.mkdir(exist_ok=True, mode=0o700)
+    if runner.journal.exists() and report["status"] != "unknown_execution_state":
+        report.update(status="infrastructure_error", stop_reason="sandbox cleanup not confirmed")
+    if report["status"] == "verified" and time.monotonic() >= deadline:
+        report.update(status="budget_exhausted", stop_reason="deadline during teardown")
+    report["elapsed_s"] = time.monotonic() - start
+    report["config_hash"] = sha(encoded(config))
+    report["teardown_complete"] = not runner.journal.exists()
+    store(out / "result.json", report)
+    return report
+
+
+def production_profile(runner, profile):
+    """Select the qualified treatment only at production and smoke entry points."""
+    # Only a completed, discarded shell snapshot can enter the scope-stop path.
+    # Unconfirmed tool calls and failed cleanup still block verification.
+    runner.benchmark_scope = True
+    return dict(profile, stage="5B", feature="verify_on_stop")

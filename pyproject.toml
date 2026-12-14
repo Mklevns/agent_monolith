@@ -9,7 +9,42 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-agent-harness = "agent_harness.__main__:main"
+agent-harness = "agent_harness.cli:main"
 
 [tool.setuptools]
-packages = ["agent_harness"]
+packages = ["agent_harness", "agent_harness.benchmarks"]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.9", "mypy>=1.14"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["evidence", "console", ".m1-cache"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["agent_harness"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# Standalone scripts are copied byte-for-byte into the frozen benchmark image.
+[[tool.mypy.overrides]]
+module = ["agent_harness.inside"]
+check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["agent_harness.tool_helper"]
+check_untyped_defs = false
+# The pinned helper uses an optional OSError.errno as a lookup with a fallback.
+disable_error_code = ["arg-type"]
+
+[tool.ruff.lint.per-file-ignores]
+"agent_harness/inside.py" = ["I001"]
+
+[tool.ruff.format]
+exclude = ["agent_harness/inside.py", "agent_harness/tool_helper.py"]

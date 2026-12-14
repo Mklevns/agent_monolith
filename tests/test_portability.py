@@ -1,0 +1,178 @@
+import json
+import time
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from agent_harness import agent, driver, interventions, output, runtime, snapshot, tools
+from agent_harness.benchmarks.phase2 import choice
+from agent_harness.benchmarks.pins import PIN
+
+
+class Portable(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.model = self.root / "test.gguf"
+        self.model.touch()
+        self.routes = self.root / "custom-driver"
+        self.runner = Mock(state=self.root)
+        self.runner.prepare.return_value = "image"
+        (self.root / "phase2.tar").write_bytes(b"updated toolchain")
+        self.args = SimpleNamespace(
+            repo=self.root / "target", routes=self.routes, gpus="3", pins=None
+        )
+
+    def script(self, code):
+        self.routes.write_text("#!/usr/bin/python3 -I\nimport time, sys, json, os\n" + code)
+        self.routes.chmod(0o700)
+
+    def test_production(self):
+        self.script("""
+for line in sys.stdin:
+    assert os.environ["CUDA_VISIBLE_DEVICES"]=="3"
+    if json.loads(line)["op"]=="props":
+        print(json.dumps(dict(total_slots=1,default_generation_settings=dict(n_ctx=32768),
+              chat_template="local",model_path=sys.argv[2],build_info="new")),flush=True)
+    else:
+        print('{"input_tokens":500}',flush=True)
+""")
+        original = runtime.source_hash()
+        with chdir(self.root), patch.object(runtime, "gpu_memory", side_effect=AssertionError):
+            options = runtime.production_options(self.args)
+            profile = runtime.preflight(self.runner, self.model, production=options)
+            self.assertEqual(original, profile["source_revision"])
+            self.assertNotIn("--tensor-split", profile["flags"])
+            with runtime.fresh_model(
+                self.root, "single", self.model, time.monotonic() + 5, profile
+            ):
+                self.assertEqual(profile["empty_tokens"], 500)
+                self.assertEqual(profile["build"], "new")
+            options["pins"] = {"build": "old"}
+            with self.assertRaisesRegex(RuntimeError, "pin mismatch: build"):
+                with runtime.fresh_model(
+                    self.root, "bad", self.model, time.monotonic() + 5, profile
+                ):
+                    self.fail()
+            options["pins"] = {"rootfs_sha256": "0" * 64}
+            with self.assertRaisesRegex(RuntimeError, "rootfs_sha256"):
+                runtime.preflight(self.runner, self.model, production=options)
+            self.runner.prepare.assert_called_once()
+            self.routes.rename(self.root / "routes")
+            with self.assertRaisesRegex(RuntimeError, "rootfs_sha256"):
+                runtime.preflight(self.runner, self.model)
+
+    def test_multi_and_pins(self):
+        self.args.gpus = "0,2,3"
+        opts = runtime.production_options(self.args)
+        self.assertIn("1,1,1", driver.flags_for(self.model, 32768, True, split=opts["split"]))
+        self.args.gpus = "1,1"
+        with self.assertRaises(RuntimeError):
+            runtime.production_options(self.args)
+        p = self.root / "pins.json"
+        for invalid in ({}, {"unknown": 12}, {"empty_tokens": True}, {"model_sha256": "bad"}):
+            p.write_text(json.dumps(invalid))
+            with self.assertRaises(RuntimeError):
+                runtime.load_pins(p)
+        p.write_text(json.dumps(PIN))
+        self.assertEqual(runtime.load_pins(p), PIN)
+
+    def test_partial_line_and_backpressure(self):
+        for size in (1, 1000000):
+            self.script('os.write(1,b"{")\ntime.sleep(4)')
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                with driver.launch(
+                    self.root, "partial", self.model, 1, False, routes=self.routes
+                ) as d:
+                    d.timeout = 0.15
+                    d("props", "x" * size)
+            self.assertLess(time.monotonic() - start, 2)
+            self.assertIsNotNone(d.proc.poll())
+
+    def test_absolute_deadline(self):
+        self.script('os.write(1,b"{")\ntime.sleep(4)')
+        start = time.monotonic()
+        with self.assertRaises(agent.Deadline):
+            with driver.launch(
+                self.root, "wall", self.model, 1, False, routes=self.routes, deadline=start + 0.2
+            ) as d:
+                d("props", {})
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertIsNotNone(d.proc.poll())
+
+    def test_buffered_lines(self):
+        self.script('sys.stdin.readline()\nos.write(1,b\'{"a":1}\\n{"a":2}\\n\')\nsys.stdin.read()')
+        with driver.launch(self.root, "lines", self.model, 1, False, routes=self.routes) as d:
+            d.timeout = 1
+            self.assertEqual([d("count", {})["a"] for _ in range(2)], [1, 2])
+
+    def test_cancel(self):
+        self.script("time.sleep(4)")
+        for exc in (agent.Deadline, KeyboardInterrupt):
+            start = time.monotonic()
+            with self.assertRaises(exc):
+                with driver.launch(
+                    self.root, "cancel", self.model, 1, False, routes=self.routes
+                ) as d:
+                    raise exc()
+            self.assertLess(time.monotonic() - start, 2)
+            self.assertIsNotNone(d.proc.poll())
+
+    def test_snapshot_fanout(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        snapshot.init(repo)
+        tree = {"src/" + str(i): [bool(i % 2), "π\r\n" + str(i)] for i in range(40)}
+        snapshot.materialize(repo, tree)
+        rev = snapshot.commit(repo)
+        with patch.object(snapshot, "git", wraps=snapshot.git) as git:
+            self.assertEqual(snapshot.snapshot(repo, rev, set(tree)), tree)
+            self.assertLessEqual(git.call_count, 6)
+        (repo / "src/2").write_text("π\r\n3")
+        with self.assertRaisesRegex(ValueError, "dirty checkout"):
+            snapshot.snapshot(repo, rev, {"src/1"})
+        (repo / "src").rename(self.root / "outside")
+        (repo / "src").symlink_to(self.root / "outside")
+        with self.assertRaises(ValueError):
+            snapshot.snapshot(repo, rev, {"src/1"})
+
+    def test_hints_and_read(self):
+        s = tools.Session(None, {"a": [False, "first\nsecond\naaaa"]}, {"a"})
+        row = json.loads(s.dispatch(choice(1, "read_file", path="a", start=2, end=2)))
+        self.assertEqual(row["content"], "2 | second\n")
+
+        def hint(i, old):
+            return json.loads(s.dispatch(choice(i, "edit_file", path="a", old=old, new="new")))[
+                "content"
+            ]
+
+        self.assertIn("2 | second", hint(2, "\nsecond\nother"))
+        self.assertNotIn("1 |", hint(3, "absent"))
+        self.assertIn("3 matches", hint(4, "aa"))
+
+    def test_budget_search(self):
+        for n in (0, 1, 1111, 3900):
+            build = Mock(side_effect=lambda k: {"content": "x" * k})
+            row = output.shrink(
+                build, 5000, lambda t: 1 if len(json.loads(t)["content"]) <= n else 1201
+            )
+            self.assertEqual(len(row["content"]), n)
+            self.assertLessEqual(build.call_count, 13)
+        history = []
+        for i in range(30):
+            history.extend(
+                [
+                    dict(role="assistant", tool_calls=[dict(id=i)]),
+                    dict(role="tool", tool_call_id=i, content="x" * 500),
+                ]
+            )
+        count = Mock(side_effect=lambda h: len(json.dumps(h)))
+        reduced = interventions.rebuild(history, count, 5000)
+        self.assertLessEqual(count.call_count, 6)
+        self.assertLessEqual(len(json.dumps(reduced)), 5000)
+        self.assertEqual(reduced[-12:], history[-12:])

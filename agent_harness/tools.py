@@ -1,174 +1,265 @@
-"""Phase 2. One validated call and one provisional workspace per invocation."""
+"""One validated call and one provisional workspace per invocation."""
+
 import copy
 import json
 import threading
 import time
+from collections.abc import Callable, Collection
 
-from .sandbox import HELPER, TOOL, InvalidSnapshot, checked, collect_workspace
-from .schema import Reject, parse, decode
-from .snapshot import validate, MAX_FILES, path_ok
-from .output import Logs, Capture, clip, fits, page, result, wire
+from .common import Clock, Record, Tree
+from .output import Capture, Logs, clip, fits, page, result, wire
+from .sandbox import HELPER, TOOL, InvalidSnapshot, Runner, checked, collect_workspace
+from .schema import Reject, decode, parse
+from .snapshot import MAX_FILES, path_ok, validate
 
 
-def invoke(runner, tree, allowed, tool, args, timeout, capture, deadline):
+def invoke(
+    runner: Runner,
+    tree: Tree,
+    allowed: Collection[str],
+    tool: str,
+    args: Record,
+    timeout: int,
+    capture: Capture | None,
+    deadline: float | None,
+    clock: Clock = time.monotonic,
+) -> tuple[Record, Tree]:
     """Call inside Runner.lock(). Never expose an unchecked workspace or command to the host."""
-    with runner.container(timeout,"/host-secret") as name:
-        checked(runner.pod("exec","-i",name,*HELPER,"seed",data=json.dumps(tree).encode()))
-        shell = tool=="bash"
-        limit = min(timeout,int(deadline-time.monotonic())) if deadline is not None else timeout
+    with runner.container(timeout, "/host-secret") as name:
+        checked(runner.pod("exec", "-i", name, *HELPER, "seed", data=json.dumps(tree).encode()))
+        shell = tool == "bash"
+        if shell != (capture is not None):
+            raise ValueError("only shell commands require framed capture")
+        limit = min(timeout, int(deadline - clock())) if deadline is not None else timeout
         if limit < 1:
-            raise Reject("budget_exhausted","No command time remains.")
-        r = runner.pod("exec","-i",name,*TOOL,timeout=limit,
-                       data=json.dumps([tool,args]).encode(),sink=capture.feed if shell else None)
-        r["limit"] = limit
-        if r["timeout"]:
-            return r,tree
-        control = checked(r)
+            raise Reject("budget_exhausted", "No command time remains.")
+        execution = runner.pod(
+            "exec",
+            "-i",
+            name,
+            *TOOL,
+            timeout=limit,
+            data=json.dumps([tool, args]).encode(),
+            sink=capture.feed if capture is not None else None,
+        )
+        execution["limit"] = limit
+        if execution["timeout"]:
+            return execution, tree
+        control = checked(execution)
         if not shell:
             response = decode(control)
-            if response != {"ok":True}:
-                raise Reject(response.get("error","io_error"),"File operation failed.")
-        if shell and (capture.exit is None or capture.buffer):
+            if response != {"ok": True}:
+                raise Reject(response.get("error", "io_error"), "File operation failed.")
+        if capture is not None and (capture.exit is None or capture.buffer):
             raise RuntimeError("missing shell exit frame")
         try:
             candidate = collect_workspace(runner, name, allowed)
         except InvalidSnapshot:
             if not shell:
                 raise
-            code = "discarded_snapshot" if getattr(runner,"benchmark_scope",False) is True else "invalid_tree"
-            raise Reject(code,"Rejected shell output. No changes accepted.") from None
-    return r,candidate
+            code = (
+                "discarded_snapshot"
+                if getattr(runner, "benchmark_scope", False) is True
+                else "invalid_tree"
+            )
+            raise Reject(code, "Rejected shell output. No changes accepted.") from None
+    return execution, candidate
 
 
-def snippets(text, positions):
+def snippets(text: str, positions: list[int]) -> str:
     lines = []
     for pos in positions:
-        begin = text.rfind("\n",0,pos)+1
-        number = text.count("\n",0,pos)+1
-        sample = text[max(begin,pos-60):pos+100].split("\n",1)[0]
+        begin = text.rfind("\n", 0, pos) + 1
+        number = text.count("\n", 0, pos) + 1
+        sample = text[max(begin, pos - 60) : pos + 100].split("\n", 1)[0]
         lines.append(f"{number} | {sample}")
     return "\n".join(lines)
 
 
 def expected_tree(tree, tool, args):
     path = args["path"]
-    if tool=="write_file":
+    if tool == "write_file":
         if path in tree:
-            raise Reject("already_exists","Use edit_file on the existing file.")
+            raise Reject("already_exists", "Use edit_file on the existing file.")
         content = args["content"]
-        return {**tree,path:[False,content]},result(bytes_written=len(content.encode()),path=path)
+        return {**tree, path: [False, content]}, result(
+            bytes_written=len(content.encode()), path=path
+        )
     if path not in tree:
-        raise Reject("not_found","Read an existing file or create it with write_file.")
-    executable,text = tree[path]
-    if tool=="read_file":
-        return tree,None
-    old,new = args["old"],args["new"]
+        raise Reject("not_found", "Read an existing file or create it with write_file.")
+    executable, text = tree[path]
+    if tool == "read_file":
+        return tree, None
+    old, new = args["old"], args["new"]
     first = text.find(old)
     if first < 0:
-        guess = text.find(old.split("\n",1)[0][:48])
-        raise Reject("no_match","Read the exact text again.\n"+snippets(text,[max(0,guess)]))
-    second = text.find(old,first+1)
+        anchor = next((line.strip()[:48] for line in old.splitlines() if line.strip()), "")
+        guess = text.find(anchor) if anchor else -1
+        hint = "\n" + snippets(text, [guess]) if guess >= 0 else ""
+        raise Reject("no_match", "Read the exact text again." + hint)
+    second = text.find(old, first + 1)
     if second >= 0:
-        raise Reject("ambiguous_match","Include more context.\n"+snippets(text,[first,second]))
+        # Count overlaps as well, e.g. "aa" occurs three times in "aaaa".
+        hits, pos = 2, second
+        while (pos := text.find(old, pos + 1)) >= 0:
+            hits += 1
+        raise Reject(
+            "ambiguous_match",
+            f"{hits} matches. Include more context.\n" + snippets(text, [first, second]),
+        )
     if new == old:
-        return tree,result("noop","Replacement is identical.")
-    line = text.count("\n",0,first)+1
-    edited = text[:first]+new+text[first+len(old):]
-    def excerpt(s):
-        return s if len(s)<=512 else s[:256]+"…"+s[-256:]
-    diff = f"@@ line {line} @@\n-"+excerpt(old).replace("\n","\n-")+"\n+"+excerpt(new).replace("\n","\n+")
-    row = result(content=diff,start=line,old_end=line+old.count("\n"),new_end=line+new.count("\n"),
-                 truncated=max(len(old),len(new))>512)
-    return {**tree,path:[executable,edited]},row
+        return tree, result("noop", "Replacement is identical.")
+    line = text.count("\n", 0, first) + 1
+    edited = text[:first] + new + text[first + len(old) :]
+
+    def excerpt(fragment):
+        return fragment if len(fragment) <= 512 else fragment[:256] + "…" + fragment[-256:]
+
+    diff = (
+        f"@@ line {line} @@\n-"
+        + excerpt(old).replace("\n", "\n-")
+        + "\n+"
+        + excerpt(new).replace("\n", "\n+")
+    )
+    row = result(
+        content=diff,
+        start=line,
+        old_end=line + old.count("\n"),
+        new_end=line + new.count("\n"),
+        truncated=max(len(old), len(new)) > 512,
+    )
+    return {**tree, path: [executable, edited]}, row
 
 
 class Session:
     """Hold one M1 runner lock for the session. Only serialized results leave dispatch."""
-    def __init__(self, runner, tree, allowed, *, counter=len, deadline=None, logs=None, editable=None):
+
+    def __init__(
+        self,
+        runner: Runner,
+        tree: Tree,
+        allowed: Collection[str],
+        *,
+        counter: Callable[[str], int] = len,
+        deadline: float | None = None,
+        logs: Logs | None = None,
+        editable: Collection[str] | None = None,
+        clock: Clock = time.monotonic,
+    ) -> None:
         self.runner = runner
         self.allowed = frozenset(allowed)
         self.editable = self.allowed if editable is None else frozenset(editable)
         if not self.editable <= self.allowed:
             raise ValueError("unapproved edit scope")
-        if len(self.allowed)>MAX_FILES:
+        if len(self.allowed) > MAX_FILES:
             raise ValueError("too many destinations")
         for name in self.allowed:
             path_ok(name)
-        self._tree = copy.deepcopy(validate(tree,self.allowed))
+        self._tree = copy.deepcopy(validate(tree, self.allowed))
         self.counter = counter
         self.deadline = deadline
+        self.clock = clock
         self.logs = logs if logs is not None else Logs()
-        self.seen = set()
+        self.seen: set[str] = set()
         self.closed = False
-        self.failure = None
+        self.failure: str | None = None
         self.lock = threading.RLock()
 
-    virtual_notes=False
+    virtual_notes = False
 
     @property
-    def tree(self):
+    def tree(self) -> Tree:
         with self.lock:
             return copy.deepcopy(self._tree)
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             self.logs.entries.clear()
             self.closed = True
 
-    def dispatch(self, raw):
+    def dispatch(self, raw: str) -> str:
         with self.lock:
             try:
                 if self.closed:
-                    raise Reject("session_closed","Start a new session.")
-                key,tool,args = parse(raw,self.seen,self.allowed,notes=self.virtual_notes)
+                    raise Reject("session_closed", "Start a new session.")
+                key, tool, args = parse(raw, self.seen, self.allowed, notes=self.virtual_notes)
                 self.seen.add(key)
-                if tool in ("write_file","edit_file") and args["path"] not in self.editable and not (self.virtual_notes and args["path"]==".agent_notes.md"):
-                    raise Reject("protected_path","This file is read-only.")
+                if (
+                    tool in ("write_file", "edit_file")
+                    and args["path"] not in self.editable
+                    and not (self.virtual_notes and args["path"] == ".agent_notes.md")
+                ):
+                    raise Reject("protected_path", "This file is read-only.")
                 with self.logs.transaction():
-                    row,candidate = self.execute(tool,args)
-                    if any(candidate.get(p)!=self._tree.get(p) for p in self.allowed-self.editable):
-                        raise Reject("protected_path","Discarded changes to read-only files.")
-                    if not fits(row,self.counter):
+                    row, candidate = self.execute(tool, args)
+                    if any(
+                        candidate.get(path) != self._tree.get(path)
+                        for path in self.allowed - self.editable
+                    ):
+                        raise Reject("protected_path", "Discarded changes to read-only files.")
+                    if not fits(row, self.counter):
                         raise RuntimeError("result exceeds bounds")
                     encoded = wire(row)
                     self._tree = candidate
                     return encoded
             except Reject as exc:
-                row = result("error",str(exc),error_code=exc.code)
+                row = result("error", str(exc), error_code=exc.code)
             except Exception as exc:
                 self.failure = type(exc).__name__ + ": " + str(exc)[:600]
                 # No follow-up execution after an uncertain result or failed teardown.
                 self.close()
-                row = result("runner_error","Workspace not accepted. Session stopped.",error_code="runner_error")
-            return wire(clip(row,self.counter))
+                row = result(
+                    "runner_error",
+                    "Workspace not accepted. Session stopped.",
+                    error_code="runner_error",
+                )
+            return wire(clip(row, self.counter))
 
-    def execute(self,tool,args):
-        shell = tool=="bash"
-        timeout = min(600,args.get("timeout_s",60))
+    def execute(self, tool: str, args: Record) -> tuple[Record, Tree]:
+        shell = tool == "bash"
+        timeout = min(600, args.get("timeout_s", 60))
         if self.deadline is not None:
-            timeout = min(timeout,int(self.deadline-time.monotonic()))
-        if timeout<1:
-            raise Reject("budget_exhausted","No command time remains.")
-        if tool=="read_file" and args["path"].startswith("log://"):
-            return self.logs.read(args,self.counter),self._tree
+            timeout = min(timeout, int(self.deadline - self.clock()))
+        if timeout < 1:
+            raise Reject("budget_exhausted", "No command time remains.")
+        if tool == "read_file" and args["path"].startswith("log://"):
+            return self.logs.read(args, self.counter), self._tree
         if not shell:
-            expected,row = expected_tree(self._tree,tool,args)
+            expected, row = expected_tree(self._tree, tool, args)
+            if tool == "read_file":
+                return page(expected[args["path"]][1], args, self.counter), self._tree
             try:
-                validate(expected,self.allowed)
+                validate(expected, self.allowed)
             except ValueError:
-                raise Reject("invalid_tree","Check path conflicts, size and file type.") from None
-            if tool=="read_file":
-                row = page(expected[args["path"]][1],args,self.counter)
-            if row["status"]=="noop":
-                return row,self._tree
+                raise Reject("invalid_tree", "Check path conflicts, size and file type.") from None
+            if row["status"] == "noop":
+                return row, self._tree
         capture = Capture(self.logs) if shell else None
-        r,after = invoke(self.runner,self._tree,self.allowed,tool,args,timeout,capture,self.deadline)
-        if shell:
-            row = capture.finish(r["timeout"],r["seconds"],r["limit"],after!=self._tree,self.counter)
-        elif r["timeout"]:
-            return result("timeout","File operation discarded.",effective_timeout_s=r["limit"]),self._tree
+        execution, after = invoke(
+            self.runner,
+            self._tree,
+            self.allowed,
+            tool,
+            args,
+            timeout,
+            capture,
+            self.deadline,
+            self.clock,
+        )
+        if capture is not None:
+            row = capture.finish(
+                execution["timeout"],
+                execution["seconds"],
+                execution["limit"],
+                after != self._tree,
+                self.counter,
+            )
+        elif execution["timeout"]:
+            return result(
+                "timeout", "File operation discarded.", effective_timeout_s=execution["limit"]
+            ), self._tree
         elif after != expected:
             raise RuntimeError("unexpected file changes")
         else:
             row["workspace_changed"] = after != self._tree
-        return clip(row,self.counter),after
+        return clip(row, self.counter), after
