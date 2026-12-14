@@ -91,6 +91,10 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.s.tree["a.py"][1], "x = 2\n")
         outcome = self.events("bridge_outcome")[0]
         self.assertTrue((self.root / "trees" / outcome["tree"]).exists())
+        script = (self.root / "blobs" / self.events("script_begin")[0]["script_sha256"]).read_text()
+        self.assertIn("tools.edit_file", script)
+        args = self.events("bridge_intent")[0]["arguments"]
+        self.assertEqual(json.loads((self.root / "blobs" / args).read_text())["new"], "x = 2")
 
     def test_nested_and_unknown_tools_are_rejected(self):
         row = self.run_script(
