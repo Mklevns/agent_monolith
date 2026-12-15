@@ -189,22 +189,210 @@ def _squash_blanks(value: str) -> str:
     return "\n".join(re.sub(r"[ \t]+", " ", line).rstrip() for line in lines)
 
 
+_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t"}
+
+
+def _unescape(value: str) -> str:
+    """Undo one level of string-literal escaping: \\\\, \\", \\', \\n and \\t."""
+    return re.sub(r"\\([\\\"'nt])", lambda m: _ESCAPES[m.group(1)], value)
+
+
+def _first_difference(text: str, old: str) -> str:
+    """Point at the first line of old that departs from the file it otherwise lines up with."""
+    want = old.replace("\r\n", "\n").split("\n")
+    have = text.replace("\r\n", "\n").split("\n")
+    base = None
+    # Line old text up with the file by its first line that occurs exactly once there.
+    for index, line in enumerate(want):
+        if not line.strip():
+            continue
+        hits = [i for i, row in enumerate(have) if row.strip() == line.strip()]
+        if len(hits) == 1 and hits[0] >= index:
+            base = hits[0] - index
+            break
+    if base is None:
+        return ""
+    for index, line in enumerate(want):
+        at = base + index
+        if at >= len(have):
+            return f" Your old text runs past the end of the file after line {len(have)}."
+        if line.rstrip() != have[at].rstrip():
+            return (
+                f" Your old text lines up with the file at line {base + 1} but differs at"
+                f" line {at + 1}. The file has {clip_line(have[at])!r}."
+                f" You wrote {clip_line(line)!r}."
+            )
+    return ""
+
+
+_LINE_NUMBER = re.compile(r"^ *\d+ \| ?")
+
+
+def _strip_line_numbers(value: str) -> str:
+    """Drop read_file's "N | " prefixes when every non-blank line carries one."""
+    lines = value.split("\n")
+    if not all(_LINE_NUMBER.match(line) for line in lines if line.strip()):
+        return value
+    return "\n".join(_LINE_NUMBER.sub("", line, count=1) for line in lines)
+
+
+_REPAIRS = (
+    (_unescape, "undid one level of string escaping"),
+    (_strip_line_numbers, "removed copied read_file line numbers"),
+    (
+        lambda v: _unescape(_strip_line_numbers(v)),
+        "removed copied read_file line numbers and undid string escaping",
+    ),
+)
+
+
+def _blank_tolerant_span(text: str, old: str) -> str | None:
+    """Return the file's exact text for old when they differ only in trailing blanks.
+
+    old must span at least two lines and line up with exactly one run of file lines: the
+    first line may be the tail of a file line and the last its head, ignoring trailing
+    spaces and tabs.
+    """
+    want = [line.rstrip(" \t") for line in old.split("\n")]
+    if len(want) < 2 or not want[0]:
+        return None
+    lines = text.split("\n")
+    starts, pos = [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    found = []
+    for i in range(len(lines) - len(want) + 1):
+        have = [line.rstrip(" \t") for line in lines[i : i + len(want)]]
+        if have[0].endswith(want[0]) and have[-1].startswith(want[-1]) and have[1:-1] == want[1:-1]:
+            found.append(i)
+            if len(found) > 1:
+                return None
+    if not found:
+        return None
+    i = found[0]
+    begin = starts[i] + len(lines[i].rstrip(" \t")) - len(want[0])
+    end = starts[i + len(want) - 1] + len(want[-1])
+    return text[begin:end]
+
+
+def _looks_escaped(value: str) -> bool:
+    return '\\"' in value or "\\'" in value or ("\\n" in value and "\n" not in value)
+
+
+def _compiles(path: str, source: str) -> bool:
+    try:
+        compile(source, path, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _choose_new(path: str, text: str, old: str, new: str, fixed: str) -> str | None:
+    """Pick the new text for a repaired edit, or None to refuse the repair.
+
+    The same fix as old is applied to new only when new looks escaped too. For Python files
+    a repair must not turn a compiling file into one that does not compile.
+    """
+    options = [fixed, new] if _looks_escaped(new) else [new, fixed]
+    if fixed == new:
+        options = [new]
+    if not path.endswith(".py") or not _compiles(path, text):
+        return options[0]
+    return next((o for o in options if _compiles(path, text.replace(old, o, 1))), None)
+
+
+def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
+    """Repair an edit whose old text misses only because of escaping, line numbers or blanks.
+
+    The repair applies only when the repaired old text occurs exactly once. The new text gets
+    the same fix only when it needs it, and a Python file must still compile afterwards.
+    Edits that already match are untouched.
+    """
+    if tool != "edit_file" or args["path"] not in tree:
+        return args, ""
+    path = args["path"]
+    text = tree[path][1]
+    if crlf_only(text):
+        text = text.replace("\r\n", "\n")
+    old, new = args["old"], args["new"]
+    if old in text:
+        return args, ""
+    tried = [(lambda v: v, "")]
+    tried += [(fix, label) for fix, label in _REPAIRS]
+    found = None
+    for fix, label in tried:
+        repaired = fix(old)
+        if label and repaired != old and repaired.strip() and text.count(repaired) == 1:
+            found = fix, label, repaired
+            break
+    else:
+        for fix, label in tried:
+            exact = _blank_tolerant_span(text, fix(old))
+            if exact is not None and text.count(exact) == 1:
+                label = (label + " and " if label else "") + "matched trailing spaces to the file"
+                found = fix, label, exact
+                break
+    if found is None:
+        return args, ""
+    fix, label, repaired = found
+    chosen = _choose_new(path, text, repaired, new, fix(new))
+    if chosen is None:
+        return args, ""
+    return {**args, "old": repaired, "new": chosen}, _repair_note(label)
+
+
+def _repair_note(label: str) -> str:
+    return (
+        f"Your old text did not match, so the harness {label} before applying the edit."
+        " Next time pass text exactly as read_file shows it, without escaping or line"
+        " numbers. "
+    )
+
+
+def clip_line(line: str, limit: int = 120) -> str:
+    return line if len(line) <= limit else line[:limit] + "..."
+
+
 def mismatch_reason(text: str, old: str) -> str:
     """Name the likely reason an edit's old text missed, when it is a known near miss."""
-    if "\\\\" in old and old.replace("\\\\", "\\") in text:
-        return (
-            " Your old text doubles backslashes (\\\\) where the file has single ones (\\)."
-            " Copy backslashes exactly as read_file shows them."
-        )
     if old.replace("\r\n", "\n") in text.replace("\r\n", "\n"):
         return ""  # Only line endings differ; the CRLF note covers it.
-    squashed = _squash_blanks(old).strip()
-    if squashed and squashed in _squash_blanks(text):
-        return (
-            " Your old text differs from the file only in spaces, tabs or trailing blanks."
-            " Copy the indentation and spacing exactly."
+    squashed_text = _squash_blanks(text)
+    candidates: list[tuple[str, list[str]]] = [(old, [])]
+    numbered = _strip_line_numbers(old)
+    if numbered != old:
+        candidates.append((numbered, ["numbers"]))
+    unescaped = _unescape(numbered)
+    if unescaped != numbered:
+        causes = ["numbers", "escapes"] if numbered != old else ["escapes"]
+        candidates.append((unescaped, causes))
+    for value, causes in candidates:
+        if causes and value in text:
+            break
+        squashed = _squash_blanks(value).strip()
+        if squashed and squashed in squashed_text:
+            causes = [*causes, "blanks"]
+            break
+    else:
+        return _first_difference(text, unescaped) or _first_difference(text, old)
+    parts = []
+    if "numbers" in causes:
+        parts.append(
+            "Your old text includes the 'N | ' line numbers from read_file output; leave them out."
         )
-    return ""
+    if "escapes" in causes:
+        parts.append(
+            'Your old text is escaped like a string literal (for example \\n, \\" or'
+            " \\\\) where the file has real newlines, quotes and single backslashes."
+            " Pass the text exactly as read_file shows it, without escaping."
+        )
+    if "blanks" in causes:
+        parts.append(
+            ("It also differs" if parts else "Your old text differs from the file only")
+            + " in spaces, tabs or trailing blanks. Copy the indentation and spacing exactly."
+        )
+    return " " + " ".join(parts)
 
 
 def expected_tree(tree, tool, args):
@@ -349,8 +537,14 @@ class Session:
                     and not self.is_scratch(args["path"])
                 ):
                     raise Reject("protected_path", "This file is read-only.")
+                note = ""
+                if tool == "edit_file":
+                    target = self.scratch if self.is_scratch(args["path"]) else self._tree
+                    args, note = repair_edit(target or {}, tool, args)
                 with self.logs.transaction():
                     row, candidate = self.execute(tool, args)
+                    if note and row.get("status") == "ok":
+                        row = dict(row, content=note + str(row.get("content") or ""))
                     if any(
                         candidate.get(path) != self._tree.get(path)
                         for path in self.allowed - self.editable
