@@ -276,33 +276,70 @@ def _blank_tolerant_span(text: str, old: str) -> str | None:
     return text[begin:end]
 
 
+def _looks_escaped(value: str) -> bool:
+    return '\\"' in value or "\\'" in value or ("\\n" in value and "\n" not in value)
+
+
+def _compiles(path: str, source: str) -> bool:
+    try:
+        compile(source, path, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _choose_new(path: str, text: str, old: str, new: str, fixed: str) -> str | None:
+    """Pick the new text for a repaired edit, or None to refuse the repair.
+
+    The same fix as old is applied to new only when new looks escaped too. For Python files
+    a repair must not turn a compiling file into one that does not compile.
+    """
+    options = [fixed, new] if _looks_escaped(new) else [new, fixed]
+    if fixed == new:
+        options = [new]
+    if not path.endswith(".py") or not _compiles(path, text):
+        return options[0]
+    return next((o for o in options if _compiles(path, text.replace(old, o, 1))), None)
+
+
 def repair_edit(tree: Tree, tool: str, args: Record) -> tuple[Record, str]:
     """Repair an edit whose old text misses only because of escaping, line numbers or blanks.
 
-    The repair applies only when the repaired old text occurs exactly once. Escaping and
-    line-number fixes are applied to the new text too. Edits that already match are
-    untouched.
+    The repair applies only when the repaired old text occurs exactly once. The new text gets
+    the same fix only when it needs it, and a Python file must still compile afterwards.
+    Edits that already match are untouched.
     """
     if tool != "edit_file" or args["path"] not in tree:
         return args, ""
-    text = tree[args["path"]][1]
+    path = args["path"]
+    text = tree[path][1]
     if crlf_only(text):
         text = text.replace("\r\n", "\n")
-    old = args["old"]
+    old, new = args["old"], args["new"]
     if old in text:
         return args, ""
     tried = [(lambda v: v, "")]
     tried += [(fix, label) for fix, label in _REPAIRS]
+    found = None
     for fix, label in tried:
         repaired = fix(old)
         if label and repaired != old and repaired.strip() and text.count(repaired) == 1:
-            return {**args, "old": repaired, "new": fix(args["new"])}, _repair_note(label)
-    for fix, label in tried:
-        exact = _blank_tolerant_span(text, fix(old))
-        if exact is not None and text.count(exact) == 1:
-            label = (label + " and " if label else "") + "matched trailing spaces to the file"
-            return {**args, "old": exact, "new": fix(args["new"])}, _repair_note(label)
-    return args, ""
+            found = fix, label, repaired
+            break
+    else:
+        for fix, label in tried:
+            exact = _blank_tolerant_span(text, fix(old))
+            if exact is not None and text.count(exact) == 1:
+                label = (label + " and " if label else "") + "matched trailing spaces to the file"
+                found = fix, label, exact
+                break
+    if found is None:
+        return args, ""
+    fix, label, repaired = found
+    chosen = _choose_new(path, text, repaired, new, fix(new))
+    if chosen is None:
+        return args, ""
+    return {**args, "old": repaired, "new": chosen}, _repair_note(label)
 
 
 def _repair_note(label: str) -> str:

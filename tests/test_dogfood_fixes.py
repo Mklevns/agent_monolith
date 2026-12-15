@@ -225,6 +225,21 @@ class Repairs(unittest.TestCase):
         row, after = self.edit("a  = 1\n", "a = 1", "a = 2")
         self.assertEqual(row["error_code"], "no_match")
 
+    def test_real_code_in_new_is_not_unescaped(self):
+        text = "def f(s):\n    return s.endswith('/')\n"
+        old = "return s.endswith(\\'/\\')"
+        new = "return s.endswith('\\\\')"
+        row, after = self.edit(text, old, new)
+        self.assertEqual(row["status"], "ok", row)
+        self.assertEqual(after, "def f(s):\n    return s.endswith('\\\\')\n")
+        compile(after, "m.py", "exec")
+
+    def test_repair_that_breaks_python_is_refused(self):
+        text = "x = 1\ny = 2\n"
+        row, after = self.edit(text, "x = 1\\ny = 2", "x = (\\ny = 2")
+        self.assertEqual(row["error_code"], "no_match")
+        self.assertEqual(after, text)
+
     def test_repair_on_crlf_file(self):
         text = "a = 1\r\nb = 2\r\n"
         row, after = self.edit(text, "a = 1\\nb = 2", "a = 1\\nb = 5")
