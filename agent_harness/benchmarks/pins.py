@@ -9,6 +9,15 @@ PIN = {
     "schema_sha256": "207a4c6a8ec533eea1c1d01a65fcd185aebce383bd60f05cd33b43e7dc30a0ff",
 }
 
+# Base rootfs hashes accepted for evaluation runs, with the evidence that verified them.
+VERIFIED_IMAGES = {
+    "2c306abc3317f4b2b642881790b5f2cd227bbad8f0bbe447657c2baef011fff0": (
+        "Requalified 2026-12-14 against Phase 6 and 7 with same-code controls on the "
+        "previous image (tag requal-737c85a-current-inside, commit b2da433). "
+        "Gate accepted by the project owner."
+    ),
+}
+
 # The helpers baked into the rootfs that PIN["rootfs_sha256"] names. A test compares
 # these with the source, so a helper change cannot ship without rebuilding the rootfs
 # on the reference workstation (python3 -m agent_harness phase2) and updating both.

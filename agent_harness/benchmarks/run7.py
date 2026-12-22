@@ -238,6 +238,8 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("--pin")
     args = parser.parse_args()
+    if args.action != "audit":
+        parser.error("Phase 7 " + run6.RETIRED)
     root = args.root.resolve()
     ensure(not root.is_relative_to(Path.cwd()), "external evidence required")
     os.umask(0o077)
