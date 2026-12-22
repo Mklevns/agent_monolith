@@ -169,7 +169,8 @@ class Attempt(unittest.TestCase):
 
     def test_third_discard_stops(self):
         self.runner.benchmark_scope = True
-        r = self.play([bash(1, LINK), bash(2, LINK), bash(3, LINK), DONE], CFG, BASE)
+        links = [LINK, LINK.replace("dangling", "dangling2"), LINK.replace("dangling", "dangling3")]
+        r = self.play([bash(i + 1, c) for i, c in enumerate(links)] + [DONE], CFG, BASE)
         self.assertEqual(r["status"], "failed_checks", r)
         self.assertEqual(r["requests"], 3)
 

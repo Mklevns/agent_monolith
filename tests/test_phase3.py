@@ -196,7 +196,8 @@ class Gates(unittest.TestCase):
         def bad(i):
             return edit(i, "impossible")
 
-        config = dict(allowed=[NAME, "other"], editable=[NAME])
+        # This test is about the strike rules, so identical calls must reach them.
+        config = dict(allowed=[NAME, "other"], editable=[NAME], loop_breaker=dict(enabled=False))
         r = self.play(
             [bad(1), call(2, path="other"), bad(3), bad(4)],
             config,
@@ -204,9 +205,12 @@ class Gates(unittest.TestCase):
         )
         self.assertEqual(r["status"], "stalled", r)
         self.assertIn("unique", self.model.requests[-1]["messages"][-1]["content"])
-        self.assertEqual(self.play([bad(1), bad(2), edit(3), bad(4), DONE])["status"], "verified")
+        off = dict(CFG, loop_breaker=dict(enabled=False))
         self.assertEqual(
-            self.play([bad(1), bad(2), edit(3, "size", "size"), bad(4)])["status"], "stalled"
+            self.play([bad(1), bad(2), edit(3), bad(4), DONE], off)["status"], "verified"
+        )
+        self.assertEqual(
+            self.play([bad(1), bad(2), edit(3, "size", "size"), bad(4)], off)["status"], "stalled"
         )
 
     def test_bash_failure_normalization(self):
@@ -232,7 +236,7 @@ class Gates(unittest.TestCase):
         names = [f"missing{i}" for i in range(15)]
         r = self.play(
             [call(i, path=names[i % 15]) for i in range(31)],
-            dict(allowed=[NAME, *names], editable=[]),
+            dict(allowed=[NAME, *names], editable=[], loop_breaker=dict(enabled=False)),
         )
         self.assertEqual((r["status"], len(self.model.requests)), ("budget_exhausted", 30))
 
@@ -382,10 +386,11 @@ class Gates(unittest.TestCase):
             check=check,
         )
         profile = dict(source_revision=runtime.source_hash())
-        stray = "ln -s missing dangling; exit 125"  # a link cannot be saved
+        # A link cannot be saved. Distinct commands, so the loop breaker stays out of it.
+        strays = [f"ln -s missing dangling{n}; exit 125" for n in ("", "2", "3")]
         # The run continues after a discarded shell snapshot and stops on the third.
         driver = Model(
-            [edit(1), *(json.loads(choice(i, "bash", command=stray)) for i in (2, 3, 4))]
+            [edit(1), *(json.loads(choice(i + 2, "bash", command=s)) for i, s in enumerate(strays))]
         )
         root = self.root / "evidence"
         with (

@@ -25,6 +25,8 @@ FIXED = {
     r"printf '\0' > a",
     "printf done > out && exit 125",
     "ln -s missing dangling; exit 125",
+    "ln -s missing dangling2; exit 125",
+    "ln -s missing dangling3; exit 125",
     "mkdir -p target/debug && printf '#!/bin/sh\\necho built\\n' > target/debug/app && chmod +x target/debug/app && printf '\\377\\001' > loose.bin",
     "ls target/debug loose.bin && test -x target/debug/app && od -An -c loose.bin",
     "ls",

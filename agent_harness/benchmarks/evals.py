@@ -131,7 +131,10 @@ def provenance() -> Record:
     )
 
 
-def build_manifest(spec, entries, profile, image, rounds, cycle, harness, helpers, verified):
+def build_manifest(
+    spec, entries, profile, image, rounds, cycle, harness, helpers, verified, fallbacks=0
+):
+    from ..agent import CALM_AFTER, FALLBACK_TEMPERATURE
     from ..output import CHARS, LARGE_CHARS, LARGE_TOKENS, TOKENS
 
     tasks = [
@@ -167,8 +170,17 @@ def build_manifest(spec, entries, profile, image, rounds, cycle, harness, helper
             seconds=profile["seconds"],
             generate=profile["generate"],
         ),
-        # No loop breaker exists yet. The fields are fixed now so later runs compare cleanly.
-        loop_breaker=dict(enabled=False, fallback=None),
+        loop_breaker=dict(
+            enabled=True,
+            stage_1="repeat answered with a notice and the earlier result, temperature 0",
+            fallback=dict(
+                enabled=fallbacks > 0,
+                temperature=FALLBACK_TEMPERATURE,
+                max_per_attempt=fallbacks,
+                seed_rule="base seed + fallback index",
+            ),
+            disarm_after_fresh_calls=CALM_AFTER,
+        ),
         task_set=dict(
             id=spec["id"],
             tier=spec["tier"],
@@ -189,7 +201,15 @@ def build_manifest(spec, entries, profile, image, rounds, cycle, harness, helper
 # ---------------------------------------------------------------- run
 
 
-def run(name: str, out: Path, model: Path, rounds: int, cycle: str | None, unverified: bool):
+def run(
+    name: str,
+    out: Path,
+    model: Path,
+    rounds: int,
+    cycle: str | None,
+    unverified: bool,
+    fallbacks: int = 0,
+):
     from .. import runtime
     from ..sandbox import Runner
     from . import benchmark_image
@@ -201,6 +221,7 @@ def run(name: str, out: Path, model: Path, rounds: int, cycle: str | None, unver
     ensure(not out.exists(), "evidence directory already exists")
     ensure(not out.is_relative_to(Path.cwd()), "keep evidence outside the checkout")
     ensure(1 <= rounds <= 20, "rounds outside 1 to 20")
+    ensure(0 <= fallbacks <= 4, "loop fallbacks outside 0 to 4")
     harness = provenance()
     ensure(not harness["dirty"], "commit or stash changes before an evaluation run")
     helpers = runtime.helper_digests()
@@ -225,7 +246,7 @@ def run(name: str, out: Path, model: Path, rounds: int, cycle: str | None, unver
                 runner, model, benchmark_image=(benchmark_image.IMAGE, image)
             )
             m = build_manifest(
-                spec, entries, profile, image, rounds, cycle, harness, helpers, verified
+                spec, entries, profile, image, rounds, cycle, harness, helpers, verified, fallbacks
             )
             store(out / "manifest.json", m)
             (out / "manifest.json").chmod(0o400)
@@ -241,6 +262,7 @@ def run(name: str, out: Path, model: Path, rounds: int, cycle: str | None, unver
                         profile,
                         stage="eval",
                         feature="verify_on_stop",
+                        loop_breaker=dict(max_fallbacks=fallbacks),
                         benchmark=pin,
                         fixture=key,
                         fixture_hash=entries[key]["fixture_hash"],
@@ -532,6 +554,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     r.add_argument("--model", type=Path)
     r.add_argument("--cycle")
     r.add_argument("--unverified-image", action="store_true")
+    r.add_argument(
+        "--loop-fallbacks",
+        type=int,
+        default=0,
+        help="temperature fallbacks allowed per attempt after a repeat (default 0: off)",
+    )
     s = sub.add_parser("summary", help="Print pass rate, clean pass rate and run metrics")
     s.add_argument("directory", type=Path)
     s.add_argument("--json", action="store_true")
@@ -562,6 +590,7 @@ def cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 args.rounds,
                 args.cycle,
                 args.unverified_image,
+                args.loop_fallbacks,
             )
             print(render(report))
             return 0 if report["complete"] and not report["infrastructure"] else 1
